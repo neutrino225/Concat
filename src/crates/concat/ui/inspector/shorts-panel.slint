@@ -1,0 +1,269 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Jareer Abdullah and Concat contributors
+
+// Shorts: a landscape clip laid out for a vertical frame. The panel shows
+// the clip's source at the playhead with the part the frame shows drawn
+// over it - a box of the frame's shape - and the three layouts. Rust works
+// the box out from the clip's numbers (concat_host::shorts) and turns a
+// drag of it back into an edit; this file only draws and reports.
+
+import { I18n } from "../i18n.slint";
+import { Theme } from "../theme/theme.slint";
+import { Button } from "../primitives/modal.slint";
+import { SegmentedControl } from "../primitives/segmented-control.slint";
+import { Note, Param, ParamFormat } from "controls.slint";
+
+/// What the Shorts section shows, and what it asks for.
+export global Shorts {
+    /// Whether the section is up: the source is decoded only then.
+    in-out property <bool> open;
+    /// The section came up: the source is wanted.
+    callback opened();
+    /// Whether the selection is a picture that can take a layout.
+    in property <bool> has;
+    /// The layout it shows: 0 Off, 1 Crop, 2 Fit + blur, 3 placed by hand.
+    in property <int> layout;
+    /// The source at the playhead, whole, uncropped.
+    in property <image> source;
+    /// The source's width over its height.
+    in property <float> source-aspect: 16 / 9;
+    /// The crop window's box over the source, as shares of the whole
+    /// picture: its left, top, width and height.
+    in property <float> box-x;
+    in property <float> box-y;
+    in property <float> box-w;
+    in property <float> box-h;
+    /// The crop window's zoom, and the deepest it can go.
+    in-out property <float> zoom: 1;
+    in property <float> max-zoom: 2;
+    /// Whether the clip pans: its window has keys.
+    in property <bool> panning;
+    /// Fit + blur's knobs.
+    in-out property <float> blur: 0.6;
+    in-out property <float> fit-zoom: 1;
+    in-out property <float> shift;
+
+    /// A layout picked: 0 Off, 1 Crop, 2 Fit + blur.
+    callback choose(int);
+    /// The box moved or zoomed: its centre as shares of the whole
+    /// picture, and its zoom. Live while dragging.
+    callback drag(float, float, float);
+    /// The box back to the middle.
+    callback centre();
+    /// A pan to the box as it is, at the playhead.
+    callback add-pan();
+    /// The clip's layout on every clip on its lane.
+    callback apply-to-lane();
+    /// Fit + blur's blur, zoom and shift.
+    callback set-blur(float, float, float);
+}
+
+/// The source with the crop window over it, the window dragged to move
+/// and by its corner to zoom.
+component WindowPicker inherits Rectangle {
+    height: self.width / Math.max(0.2, Shorts.source-aspect);
+    background: #000;
+    border-radius: 4px;
+    clip: true;
+
+    Image {
+        width: parent.width;
+        height: parent.height;
+        source: Shorts.source;
+        image-fit: fill;
+    }
+
+    // Outside the window, dimmed: what the frame leaves out.
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: box.x;
+        height: parent.height;
+        background: #000000a0;
+    }
+    Rectangle {
+        x: box.x + box.width;
+        y: 0;
+        width: parent.width - self.x;
+        height: parent.height;
+        background: #000000a0;
+    }
+    Rectangle {
+        x: box.x;
+        y: 0;
+        width: box.width;
+        height: box.y;
+        background: #000000a0;
+    }
+    Rectangle {
+        x: box.x;
+        y: box.y + box.height;
+        width: box.width;
+        height: parent.height - self.y;
+        background: #000000a0;
+    }
+
+    box := Rectangle {
+        x: Shorts.box-x * parent.width;
+        y: Shorts.box-y * parent.height;
+        width: Shorts.box-w * parent.width;
+        height: Shorts.box-h * parent.height;
+        border-width: 2px;
+        border-color: Theme.accent;
+
+        // The corner that zooms: drawn here, grabbed by the area below.
+        Rectangle {
+            x: parent.width - 7px;
+            y: parent.height - 7px;
+            width: 12px;
+            height: 12px;
+            border-radius: 2px;
+            background: Theme.accent;
+        }
+    }
+
+    // One area over the whole picture, which does not move: a drag is
+    // measured from where it began on the picture, so moving the box
+    // under the pointer does not feed back into the drag. Pressed on the
+    // box's corner it zooms; anywhere else it moves the window.
+    property <bool> zooming;
+    property <float> start-x;
+    property <float> start-y;
+    property <float> start-zoom;
+    property <length> start-w;
+    TouchArea {
+        mouse-cursor: root.zooming ? nwse-resize : move;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                root.zooming = Math.abs(self.mouse-x - (box.x + box.width)) < 10px
+                    && Math.abs(self.mouse-y - (box.y + box.height)) < 10px;
+                root.start-x = Shorts.box-x + Shorts.box-w / 2;
+                root.start-y = Shorts.box-y + Shorts.box-h / 2;
+                root.start-zoom = Shorts.zoom;
+                root.start-w = box.width;
+            }
+        }
+        moved => {
+            if !self.pressed {
+                return;
+            }
+            if root.zooming {
+                Shorts.drag(root.start-x, root.start-y,
+                    Math.max(1, Math.min(Shorts.max-zoom,
+                        root.start-zoom * root.start-w
+                            / Math.max(8px, root.start-w + 2 * (self.mouse-x - self.pressed-x)))));
+            } else {
+                Shorts.drag(
+                    root.start-x + (self.mouse-x - self.pressed-x) / root.width,
+                    root.start-y + (self.mouse-y - self.pressed-y) / root.height,
+                    Shorts.zoom);
+            }
+        }
+    }
+}
+
+/// The Shorts section of a picture clip's Video tab.
+export component ShortsPanel inherits VerticalLayout {
+    init => {
+        Shorts.open = true;
+        Shorts.opened();
+    }
+
+    padding-left: 14px;
+    padding-right: 14px;
+    padding-top: 12px;
+    padding-bottom: 14px;
+    spacing: 12px;
+
+    if !Shorts.has: Note {
+        text: I18n.t("shorts.notPicture");
+    }
+
+    // Seeded, not bound: the control writes its own `current` when
+    // pressed, which would end a binding, so the layout the document
+    // shows is written back to it whenever that changes.
+    if Shorts.has: VerticalLayout {
+        property <int> shown: Shorts.layout <= 2 ? Shorts.layout : -1;
+        changed shown => { pick.current = self.shown; }
+        init => { pick.current = self.shown; }
+
+        pick := SegmentedControl {
+            options: [I18n.t("common.off"), I18n.t("shorts.crop"), I18n.t("shorts.fitBlur")];
+            changed(index) => { Shorts.choose(index); }
+        }
+    }
+
+    if Shorts.has && Shorts.layout == 3: Note {
+        text: I18n.t("shorts.custom");
+    }
+
+    if Shorts.has && Shorts.layout == 1: WindowPicker {}
+
+    if Shorts.has && Shorts.layout == 1: Param {
+        label: I18n.t("shorts.zoom");
+        value <=> Shorts.zoom;
+        minimum: 1;
+        maximum: Shorts.max-zoom;
+        step: 0.01;
+        default-value: 1;
+        fmt: ParamFormat.rate;
+        changed(v) => {
+            Shorts.drag(Shorts.box-x + Shorts.box-w / 2, Shorts.box-y + Shorts.box-h / 2, v);
+        }
+    }
+
+    if Shorts.has && Shorts.layout == 1: HorizontalLayout {
+        spacing: 8px;
+        Button {
+            label: I18n.t("shorts.centre");
+            clicked => { Shorts.centre(); }
+        }
+        Button {
+            label: I18n.t("shorts.addPan");
+            primary: true;
+            clicked => { Shorts.add-pan(); }
+        }
+    }
+
+    if Shorts.has && Shorts.layout == 1: Note {
+        text: Shorts.panning ? I18n.t("shorts.panningNote") : I18n.t("shorts.panNote");
+    }
+
+    if Shorts.has && Shorts.layout == 2: Param {
+        label: I18n.t("shorts.blur");
+        value <=> Shorts.blur;
+        minimum: 0;
+        maximum: 1;
+        step: 0.01;
+        default-value: 0.6;
+        fmt: ParamFormat.fraction;
+        changed(v) => { Shorts.set-blur(v, Shorts.fit-zoom, Shorts.shift); }
+    }
+
+    if Shorts.has && Shorts.layout == 2: Param {
+        label: I18n.t("shorts.zoom");
+        value <=> Shorts.fit-zoom;
+        minimum: 1;
+        maximum: 3;
+        step: 0.01;
+        default-value: 1;
+        fmt: ParamFormat.rate;
+        changed(v) => { Shorts.set-blur(Shorts.blur, v, Shorts.shift); }
+    }
+
+    if Shorts.has && Shorts.layout == 2: Param {
+        label: I18n.t("shorts.shift");
+        value <=> Shorts.shift;
+        minimum: -0.5;
+        maximum: 0.5;
+        step: 0.01;
+        default-value: 0;
+        fmt: ParamFormat.centred;
+        changed(v) => { Shorts.set-blur(Shorts.blur, Shorts.fit-zoom, v); }
+    }
+
+    if Shorts.has && Shorts.layout <= 2 && Shorts.layout >= 1: Button {
+        label: I18n.t("shorts.applyToLane");
+        clicked => { Shorts.apply-to-lane(); }
+    }
+}

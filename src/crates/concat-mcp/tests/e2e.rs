@@ -418,7 +418,10 @@ fn an_agent_crops_landscape_footage_into_a_short() {
         assert_eq!((width, height), (180, 320));
         black_row(&pixels, width, channels, 2) && black_row(&pixels, width, channels, height - 3)
     };
-    assert!(letterboxed(&mut agent), "fitted, a landscape picture leaves bars");
+    assert!(
+        letterboxed(&mut agent),
+        "fitted, a landscape picture leaves bars"
+    );
 
     let laid = agent.tool(
         "shorts_layout",

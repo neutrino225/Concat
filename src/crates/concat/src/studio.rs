@@ -79,13 +79,14 @@ mod inspector;
 mod keyboard;
 mod keyframes;
 mod menus;
-mod paste_settings;
 #[cfg(test)]
 mod merge_words_tests;
 mod monitor;
+mod paste_settings;
 mod placing;
 mod project_files;
 mod publish;
+mod shorts;
 mod speech;
 #[cfg(test)]
 mod speed_curve_tests;
@@ -1264,6 +1265,10 @@ pub struct Studio {
     /// read from disk each time would be the slowest thing in the window.
     /// A card not drawn yet is kept as no picture until it arrives.
     look_art: std::cell::RefCell<HashMap<String, slint::Image>>,
+    /// The Shorts section's source picture and what it is of: the file
+    /// and the tenth of a second, so a scrub decodes only when it moves.
+    /// No picture is kept too, for a file that would not decode.
+    shorts_still: std::cell::RefCell<Option<(String, i64, Option<slint::Image>)>>,
     /// Where each picture package's card is kept, by package id; see
     /// `concat_host::cards`. Planned whenever the catalogue loads.
     card_paths: HashMap<String, std::path::PathBuf>,
@@ -3053,6 +3058,7 @@ impl Studio {
             layout_timer: slint::Timer::default(),
             shelf_stamp: std::cell::RefCell::new(None),
             look_art: std::cell::RefCell::new(HashMap::new()),
+            shorts_still: std::cell::RefCell::new(None),
             card_paths: HashMap::new(),
             cards_drawn: 0,
             cards_busy: false,

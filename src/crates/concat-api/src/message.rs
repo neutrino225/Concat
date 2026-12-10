@@ -797,7 +797,11 @@ pub struct CaptionsEdited {
 /// A vertical layout, by name.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum ShortsLayoutSpec {
     /// The picture fills the frame, showing a window of it.
     Crop {

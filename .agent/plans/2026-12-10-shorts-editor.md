@@ -32,14 +32,27 @@ An agent does the same with the MCP tools `shorts_layout`, `shorts_pan` and `sho
 - [x] (2026-12-10) Forked `jub0t/concat` to `neutrino225/Concat` and cloned it to `~/personal_projects/concat`, with `upstream` set to the original. Work happens on branch `feat/shorts-editor`.
 - [x] (2026-12-10) Researched the document model, renderer geometry, API, MCP and editor wiring. Findings are recorded below.
 - [x] (2026-12-10) Design agreed with the owner (approach "ordinary clip edits"; see the Decision Log). The design note is at `docs/superpowers/specs/2026-12-10-shorts-editor-design.md`, kept for history only; this plan does not depend on it.
-- [ ] Prerequisite: `cmake` installed (`brew install cmake`) and a first `cargo build` from `src/` succeeds.
-- [ ] Milestone 1: window maths in `concat-host`, with tests, including agreement with the renderer.
-- [ ] Milestone 2: the Crop, Fit + blur and Off layouts as one edit; reading a layout back.
-- [ ] Milestone 3: pan moves written as eased keyframes.
-- [ ] Milestone 4: API methods `shorts.layout`, `shorts.pan` and `shorts.window`.
-- [ ] Milestone 5: MCP tools `shorts_layout`, `shorts_pan` and `shorts_window`, an end-to-end test, and `docs/MCP.md`.
-- [ ] Milestone 6: the Shorts section in the editor's clip inspector, verified in the running app.
-- [ ] Milestone 7 (prototype, then build or defer): auto-follow a person.
+- [x] (2026-12-10 22:20) Prerequisite: `cmake` 4.5.1 installed with Homebrew (one retry after a dropped download). FFmpeg is found with `FFMPEG_DIR=/opt/homebrew/opt/ffmpeg` because `pkg-config` was not installed. Built with the stable toolchain (1.100.1) while the pinned 1.95.0 downloaded.
+- [x] (2026-12-10 22:30) Milestone 1: window maths in `concat-host`, with tests, including agreement with the renderer. Commit 5c72df5a.
+- [x] (2026-12-10 22:30) Milestone 2: the Crop, Fit + blur and Off layouts as one edit; reading a layout back. Commit 5c72df5a.
+- [x] (2026-12-10 22:30) Milestone 3: pan moves written as eased keyframes, plus `key_window` for editing the framing at one time. 25 tests pass. Commit 5c72df5a.
+- [x] (2026-12-10 22:32) Milestone 4: API methods `shorts.layout`, `shorts.pan` and `shorts.window`; 47 `concat-api` tests pass. Commit 068b05c8.
+- [x] (2026-12-10 22:33) Milestone 5: MCP tools `shorts_layout`, `shorts_pan` and `shorts_window`, an end-to-end test, and `docs/MCP.md`; the tool-list budget test still passes unchanged. Commit 8e882b26.
+- [ ] Milestone 6: the Shorts section in the editor's clip inspector, verified in the running app. (2026-12-11) Written and type-checked with `cargo +stable check -p concat`; not yet seen in the running app. A demo is easy to make: a 9:16 project with a 1920x1080 clip, through `concat-cli api`.
+- [ ] (2026-12-11) Code review done by an independent reviewer; its fixes are written but NOT yet compiled or tested, because building moved to the owner's PC. Next: run `cargo test -p concat-host --lib shorts`, `cargo test -p concat-api --lib` and `cargo test -p concat-mcp`, then `cargo check -p concat`, and fix whatever fails. The fixes:
+  - pans are now a decoded track, rewritten whole on each edit, so holds follow edits and inserts; clips keyframed by hand are refused;
+  - zoom is capped so offsets stay within the document's ±3;
+  - the window drag is measured on the fixed picture (it jittered before);
+  - pressing the layout already shown changes nothing (it wiped pans before);
+  - Apply to lane skips the selected clip and clips that pan;
+  - locked lanes are respected;
+  - flipped clips are mirrored in the panel;
+  - the Enhance jump index is fixed for the new section;
+  - failed decodes are cached and the stale picture is cleared;
+  - several selected clips are handled;
+  - the API keeps the previous move's zoom and gives the skip reasons;
+  - the MCP and docs wording on x and y is fixed.
+- [x] (2026-12-10) Milestone 7: deferred without a prototype; see the Decision Log.
 - [ ] Final: the CI gate is green and the app walkthrough is repeated on the final build.
 
 
@@ -63,6 +76,12 @@ An agent does the same with the MCP tools `shorts_layout`, `shorts_pan` and `sho
   Evidence: the test `the_tool_list_fits_an_agents_context` in `src/crates/concat-mcp/src/schema.rs` (around line 460) allows 190 KB in total and 72 KB per tool.
 - Observation: The owner's Mac has FFmpeg 9 and Rust, but not `cmake`, which the whisper.cpp build needs.
   Evidence: `which cmake` printed nothing on 2026-12-10.
+- Observation: The network on the owner's Mac ran at about 30 KB/s while this was built. `brew install cmake` broke off mid-download once and had to be resumed, and the pinned toolchain (1.95.0) was not installed, only `cargo-clippy`. The work was compiled and tested with the installed stable toolchain (1.100.1) while 1.95.0 downloaded in the background.
+  Evidence: `~/.rustup/toolchains/1.95.0-aarch64-apple-darwin/bin` held only `cargo-clippy` and `clippy-driver`; curl to GitHub measured 28 KB/s; brew failed with `curl: (92) HTTP/2 stream 1 was not closed cleanly`.
+- Observation: The renderer rounds the fitted picture to whole pixels before scaling, so the scale that covers the frame is not the ideal ratio. A 1920x1080 picture in a 1080x1920 frame is fitted to 1080x608 (not 607.5), so the cover scale is (1920 + 2 * 0.05) / 608, not 3.1605.
+  Evidence: `Geometry::of` in `src/crates/concat-render/src/plan.rs` rounds `fitted`; the test `agrees_with_renderer` in `src/crates/concat-host/src/shorts/tests.rs` checks the window maths against it.
+- Observation: `put_key` replaces any key within `HAIR` (1 ms) of the new one, inclusive. Two keys exactly 1 ms apart are therefore one key, so a "cut" cannot be written as keys 1 ms apart.
+  Evidence: `put_key` in `src/crates/concat-doc/src/commands/look.rs`. A cut is written 2 ms apart (`CUT` in `concat_host::shorts`).
 
 
 ## Decision Log
@@ -98,11 +117,37 @@ An agent does the same with the MCP tools `shorts_layout`, `shorts_pan` and `sho
 - Decision: Plans follow `.agent/PLANS.md` (ExecPlans), replacing the earlier checklist plan format.
   Rationale: The owner asked for this format, tailored to the product.
   Date/Author: 2026-12-10, owner.
+- Decision: A cut (glide 0) is written as two keys 2 ms apart, not 1 ms.
+  Rationale: Keys within `HAIR` (1 ms) of each other merge (see Surprises).
+  Date/Author: 2026-12-10, Claude.
+- Decision: `pan` refuses a clip that has no keys yet and does not read as Crop: "Pan moves need the clip in the Crop layout: apply Crop first." It does not apply Crop on the caller's behalf.
+  Rationale: Silently re-laying-out a Fit + blur or hand-placed clip would surprise the caller. The fix is one call away.
+  Date/Author: 2026-12-10, Claude.
+- Decision: `shorts.window`'s `time` is optional and defaults to the clip's first frame. `shorts.pan`'s `zoom` is optional and defaults to the zoom the clip shows at that move's time.
+  Rationale: The common questions are "what does this clip show" and "pan sideways, keep the zoom".
+  Date/Author: 2026-12-10, Claude.
+- Decision: The API tests live in `concat-api/src/lib.rs`'s own test module, next to the other request tests. The MCP end-to-end test decodes `preview_frame`'s PNG to check that the letterbox bars are gone, so `png` became a dev-dependency of `concat-mcp`. `summary::view` passes a reply's `skipped` list through, so an agent sees why a clip was left out.
+  Rationale: The tests check what the user sees (no black bars), not only the numbers. The skipped list is the only way an agent learns a clip was not a picture.
+  Date/Author: 2026-12-10, Claude.
+- Decision: In the editor, dragging the window on a clip that already pans changes the keys at the playhead (`shorts::key_window`) instead of adding a move with a glide of `HAIR` as first planned. No `shorts_release` callback: `Studio::apply_knob` already folds edits of one knob that come within a moment of each other into one undo step.
+  Rationale: A move with a tiny glide would write a hold key 1 ms before the playhead on every drag event. Editing the key in place is what a person dragging expects.
+  Date/Author: 2026-12-10, Claude.
+- Decision: Defer Milestone 7 (auto-follow a person) without building the prototype.
+  Rationale: Auto-follow tracks a *person* with the segmentation model. The owner's footage is first-person Warzone gameplay with no face cam, where the player is never on screen, so person segmentation has nothing to follow; the plan already expected gameplay to "find little or nothing". The prototype's pass test also needs a talking-head clip the owner does not record. Revisit when a face cam is recorded, or with a different signal for gameplay (for example motion or the action's saliency), as a plan of its own.
+  Date/Author: 2026-12-10, Claude.
+- Decision: The Shorts section decodes the source picture only while the section is open and the editor is not playing. The picture is cached and decoded again only when the source time moves by 1/100 s or the file changes.
+  Rationale: `publish_lanes` runs on every playhead move, and decoding a frame on each one would slow scrubbing for everyone, including people who never open the section.
+  Date/Author: 2026-12-10, Claude.
 
 
 ## Outcomes & Retrospective
 
-Nothing is implemented yet. This section is filled in at each milestone and at completion.
+(2026-12-11, interim) Milestones 1-5 are done and tested: the Shorts maths, layouts and pans in `concat-host`, the three API requests and the three MCP tools, with an end-to-end test showing the letterbox bars gone from a cropped preview. Milestone 6 is written and type-checks. Milestone 7 is deferred (see the Decision Log). The review fixes listed under Progress are untested; building and the final gate move to the owner's PC.
+
+Known gaps still open:
+- the Shorts panel decodes its still on the UI thread, now cached per 1/10 s;
+- the `quick` profile failed on this Mac with `can't find crate for slint_macros` while compiling `slint` itself, before any of this work, while the dev profile got past it;
+- the CI gate (fmt, clippy, workspace tests, `locales.py --check`) has not been run.
 
 
 ## Context and Orientation

@@ -20,6 +20,7 @@ import {
 } from "../inspector/grading.slint";
 import { TextPanel } from "../inspector/text-panel.slint";
 import { ShapePanel } from "../inspector/shape-panel.slint";
+import { Shorts, ShortsPanel } from "../inspector/shorts-panel.slint";
 import { CaptionList, CaptionListSection } from "../dialogs/captions.slint";
 import {
     ClipField, ClipKind, ClipTextField, SelectedClipData, SelectedTransitionData,
@@ -414,7 +415,7 @@ export component ConfigPane inherits Rectangle {
 
     /// The sections of the current tab, as the dropdown lists them.
     property <[string]> sections: root.heading == "Video"
-            ? (root.is-shape ? ["Shape", "Basic", "Animate"] : ["Basic", "Enhance", "Adjust", "Animate"])
+            ? (root.is-shape ? ["Shape", "Basic", "Animate"] : ["Basic", "Shorts", "Enhance", "Adjust", "Animate"])
         // Audio's chain library is a page of its own, beside the level,
         // fades and treatments rather than under them, the way Video's
         // Adjust sits beside its Basic. Named apart from Video's "Basic"
@@ -437,7 +438,7 @@ export component ConfigPane inherits Rectangle {
     pure function section-marks() -> [Glyph] {
         return root.heading == "Video"
             ? (root.is-shape ? [Glyph.shapes, Glyph.move, Glyph.circle-play]
-                : [Glyph.move, Glyph.wand, Glyph.sliders, Glyph.circle-play])
+                : [Glyph.move, Glyph.frame, Glyph.wand, Glyph.sliders, Glyph.circle-play])
         : root.heading == "Audio"
             ? (root.selected.batch-volume ? [Glyph.volume]
                 : root.is-sound-layer ? [Glyph.filter, Glyph.waveform]
@@ -453,8 +454,8 @@ export component ConfigPane inherits Rectangle {
     pure function section-labels() -> [string] {
         return root.heading == "Video"
             ? (root.is-shape ? [I18n.t("shapePanel.shape"), I18n.t("configPane.basic"), I18n.t("motion.animate")]
-                : [I18n.t("configPane.basic"), I18n.t("common.enhance"), I18n.t("common.adjust"),
-                    I18n.t("motion.animate")])
+                : [I18n.t("configPane.basic"), I18n.t("shorts.section"), I18n.t("common.enhance"),
+                    I18n.t("common.adjust"), I18n.t("motion.animate")])
         : root.heading == "Audio"
             ? (root.selected.batch-volume ? [I18n.t("configPane.basic")]
                 : root.is-sound-layer ? [I18n.t("common.layer"), I18n.t("configPane.audioEffects")]
@@ -499,6 +500,9 @@ export component ConfigPane inherits Rectangle {
     /// number means different things depending on what is selected.
     property <string> showing: root.sections[Math.max(0,
         Math.min(root.section, root.sections.length - 1))];
+    // The Shorts section decodes the source to draw its window over;
+    // only while it is up.
+    changed showing => { Shorts.open = root.showing == "Shorts"; }
 
     // Go where the library just put something. On a fresh token, and once
     // on opening, so an inspector that was not on screen when the effect
@@ -518,10 +522,11 @@ export component ConfigPane inherits Rectangle {
             root.tab = root.is-audio || root.is-sound-layer || !root.selected.has-sound ? 0 : 1;
         }
         else if (root.jump-tab == "Effects") { root.tab = root.tabs.length - 1; }
-        // Enhance sits second in the Video tab for a video and a still
-        // alike, and Audio effects second in the Audio tab.
-        root.pick-section(root.jump-section == "Enhance" || root.jump-section == "AudioEffects"
-            ? 1 : 0);
+        // Enhance sits third in the Video tab for a video and a still
+        // alike, after Basic and Shorts, and Audio effects second in the
+        // Audio tab.
+        root.pick-section(root.jump-section == "Enhance" ? 2
+            : root.jump-section == "AudioEffects" ? 1 : 0);
     }
     changed jump-token => { root.jump(); }
     init => {
@@ -921,6 +926,8 @@ export component ConfigPane inherits Rectangle {
                     }
 
                 }
+
+                if root.showing == "Shorts": ShortsPanel {}
 
                 if root.showing == "Animate": AnimatePanel {
                     selected: root.selected;

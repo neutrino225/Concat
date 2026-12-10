@@ -1495,6 +1495,31 @@ fn start(project: Option<std::path::PathBuf>, smoke: Smoke) -> Result<(), slint:
             state.frame_selected(fill);
         }));
     }
+    // Shorts: a landscape clip laid out for a vertical frame.
+    {
+        let shorts = app.global::<Shorts>();
+        shorts.on_opened(on_lanes!(|state| {
+            state.shorts_opened();
+        }));
+        shorts.on_choose(on_lanes!(|state, index: i32| {
+            state.shorts_choose(index);
+        }));
+        shorts.on_drag(on_lanes!(|state, x: f32, y: f32, zoom: f32| {
+            state.shorts_drag(x, y, zoom);
+        }));
+        shorts.on_centre(on_lanes!(|state| {
+            state.shorts_centre();
+        }));
+        shorts.on_add_pan(on_lanes!(|state| {
+            state.shorts_add_pan();
+        }));
+        shorts.on_apply_to_lane(on_lanes!(|state| {
+            state.shorts_apply_to_lane();
+        }));
+        shorts.on_set_blur(on_lanes!(|state, blur: f32, zoom: f32, shift: f32| {
+            state.shorts_set_blur(blur, zoom, shift);
+        }));
+    }
     // The Speed tab's curve: each verb edits the clip as it is previewed,
     // and the panel's commit lands it.
     {

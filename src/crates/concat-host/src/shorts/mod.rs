@@ -82,7 +82,7 @@ impl std::fmt::Display for Skip {
         f.write_str(match self {
             Skip::NotPicture => "not a video or a picture",
             Skip::NoSize => "its picture size is not known",
-            Skip::Missing => "no such clip on a timeline",
+            Skip::Missing => "it is not on a timeline, or its media is missing",
         })
     }
 }
@@ -93,6 +93,9 @@ const EDGE_MARGIN: f64 = 0.05;
 
 /// The largest scale the document keeps.
 const MOST_SCALE: f64 = 8.0;
+
+/// The furthest the document lets a picture's centre move, in frames.
+const MOST_OFFSET: f64 = 3.0;
 
 /// How close two numbers are taken to be the same, when reading a layout
 /// back.
@@ -179,9 +182,26 @@ impl Fit {
         ((fw + 2.0 * EDGE_MARGIN) / pw).max((fh + 2.0 * EDGE_MARGIN) / ph)
     }
 
-    /// The deepest zoom the document's largest scale allows; at least 1.
+    /// The largest scale at which every window can still be reached: the
+    /// document's largest, and short of where reaching an edge would need
+    /// an offset past the document's furthest.
+    fn most_scale(&self) -> f64 {
+        let (pw, ph) = self.fitted();
+        let (fw, fh) = self.frame;
+        let (bx, by) = self.base_centre();
+        // An edge is reached at offset shown/2 - base - margin (high) or
+        // frame - shown/2 - base + margin (low); both kept within the most.
+        let axis = |frame: f64, base: f64, fitted: f64| {
+            let high = 2.0 * (MOST_OFFSET * frame + base + EDGE_MARGIN) / fitted;
+            let low = 2.0 * (MOST_OFFSET * frame + frame - base + EDGE_MARGIN) / fitted;
+            high.min(low)
+        };
+        MOST_SCALE.min(axis(fw, bx, pw)).min(axis(fh, by, ph))
+    }
+
+    /// The deepest zoom the document's limits allow; at least 1.
     pub fn max_zoom(&self) -> f64 {
-        (MOST_SCALE / self.cover()).max(1.0)
+        (self.most_scale() / self.cover()).max(1.0)
     }
 
     /// The offsets, in output pixels, that keep a picture of this drawn
@@ -202,7 +222,7 @@ impl Fit {
     /// [`Fit::max_zoom`].
     pub fn placement(&self, window: Window) -> Placement {
         let zoom = finite_or(window.zoom, 1.0).clamp(1.0, self.max_zoom());
-        let scale = (self.cover() * zoom).min(MOST_SCALE);
+        let scale = (self.cover() * zoom).min(self.most_scale().max(self.cover()));
         let (pw, ph) = self.fitted();
         let (fw, fh) = self.frame;
         let (bx, by) = self.base_centre();
@@ -210,7 +230,7 @@ impl Fit {
             // The source point `at` sits at the frame's middle.
             let want = frame / 2.0 - base + (0.5 - finite_or(at, 0.5)) * shown;
             let (low, high) = Fit::room(frame, base, shown);
-            want.clamp(low, high) / frame
+            (want.clamp(low, high) / frame).clamp(-MOST_OFFSET, MOST_OFFSET)
         };
         Placement {
             scale,
@@ -507,23 +527,164 @@ const PANNED: [KeyProperty; 3] = [
     KeyProperty::OffsetY,
 ];
 
+/// A clip's pan as its keys hold it: the window it starts on and each
+/// stop after, on its content time. Every edit of a pan reads this back,
+/// changes it and writes all of it again, so a hold always holds the
+/// window before it, whatever was moved.
+#[derive(Clone, Debug, PartialEq)]
+struct Track {
+    /// Where the first key is.
+    first: Tick,
+    /// The window from the start.
+    start: Window,
+    /// The stops, in time order, none within a hair of another.
+    stops: Vec<Stop>,
+}
+
+/// One stop of a [`Track`]: arrive at `window` at `at`, over `glide`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Stop {
+    at: Tick,
+    window: Window,
+    glide: TickDur,
+}
+
+impl Track {
+    /// The track a clip's keys make, or `Ok(None)` with no keys. Keys this
+    /// module did not write - set by hand, one number keyed alone - are
+    /// refused rather than read wrongly and written over.
+    fn of(fit: Fit, clip: &Item) -> Result<Option<Track>, String> {
+        let [scale, x, y] = [
+            &clip.picture.scale.keys,
+            &clip.picture.offset_x.keys,
+            &clip.picture.offset_y.keys,
+        ];
+        if scale.is_empty() && x.is_empty() && y.is_empty() {
+            return Ok(None);
+        }
+        let by_hand = || {
+            "That clip's framing was keyframed by hand. Apply Crop again to start its pans afresh."
+                .to_owned()
+        };
+        if scale.len() != x.len() || x.len() != y.len() {
+            return Err(by_hand());
+        }
+        let mut windows = Vec::with_capacity(x.len());
+        for ((s, ox), oy) in scale.iter().zip(x).zip(y) {
+            if s.at != ox.at || ox.at != oy.at || s.ease != ox.ease || ox.ease != oy.ease {
+                return Err(by_hand());
+            }
+            let window = fit
+                .window_of(s.value, ox.value, oy.value)
+                .ok_or_else(by_hand)?;
+            windows.push((ox.at, window, ox.ease.clone()));
+        }
+        let (first, start, _) = windows[0].clone();
+        let mut track = Track {
+            first,
+            start,
+            stops: Vec::new(),
+        };
+        let mut current = start;
+        let mut previous = first;
+        let mut hold: Option<Tick> = None;
+        for (at, window, ease) in windows.into_iter().skip(1) {
+            if ease == PAN_EASE {
+                track.stops.push(Stop {
+                    at,
+                    window,
+                    glide: at - hold.unwrap_or(previous),
+                });
+                current = window;
+                hold = None;
+            } else if ease == Ease::LINEAR && same_window(window, current) {
+                hold = Some(at);
+            } else {
+                return Err(by_hand());
+            }
+            previous = at;
+        }
+        Ok(Some(track))
+    }
+
+    /// A stop added, replacing any within a hair of it.
+    fn put(&mut self, stop: Stop) {
+        self.stops
+            .retain(|other| (other.at - stop.at).get().abs() > HAIR.get());
+        let place = self
+            .stops
+            .iter()
+            .position(|other| other.at > stop.at)
+            .unwrap_or(self.stops.len());
+        self.stops.insert(place, stop);
+    }
+
+    /// Every key of the track, the old ones cleared first, as commands.
+    fn write(&self, fit: Fit, item: ItemId) -> Vec<Command> {
+        let mut commands: Vec<Command> = PANNED
+            .into_iter()
+            .map(|property| Command::ClearClipKeys { item, property })
+            .collect();
+        let mut key = |at: Tick, window: Window, ease: &Ease| {
+            let placement = fit.placement(window);
+            for (property, value) in
+                PANNED
+                    .into_iter()
+                    .zip([placement.scale, placement.offset_x, placement.offset_y])
+            {
+                commands.push(Command::SetClipKey {
+                    item,
+                    property,
+                    at,
+                    value,
+                    ease: ease.clone(),
+                });
+            }
+        };
+        key(self.first, self.start, &Ease::LINEAR);
+        let mut previous = self.first;
+        let mut current = self.start;
+        for stop in &self.stops {
+            let glide = if stop.glide.get() <= 0 {
+                CUT
+            } else {
+                stop.glide
+            };
+            let from = (stop.at - glide).max(previous);
+            if (stop.at - from).get() > HAIR.get() && (from - previous).get() > HAIR.get() {
+                key(from, current, &Ease::LINEAR);
+            }
+            key(stop.at, stop.window, &PAN_EASE);
+            previous = stop.at;
+            current = stop.window;
+        }
+        commands
+    }
+}
+
+/// Whether two windows show the same framing, to within rounding.
+fn same_window(a: Window, b: Window) -> bool {
+    let near = |p: f64, q: f64| (p - q).abs() <= 1e-6;
+    near(a.x, b.x) && near(a.y, b.y) && near(a.zoom, b.zoom)
+}
+
 /// The edit that pans a clip in a crop layout through `moves`, as one
-/// batch of keys on its scale and offsets. Each move holds the window the
-/// clip shows until `glide` before its time, then arrives at its own,
-/// eased. A clip with no keys yet first gets one at its start holding
-/// where it is, since once a number has keys its plain value is not used.
+/// batch that writes all of its window's keys again. Each move holds the
+/// window before it until `glide` before its time, then arrives at its
+/// own, eased; a move within a hair of one already there replaces it. A
+/// clip with no keys yet starts on the window it shows.
 pub fn pan(model: &Model, item: ItemId, moves: &[Move]) -> Result<Command, String> {
     let clip = model
         .items
         .get(item)
         .ok_or_else(|| "There is no such clip on a timeline.".to_owned())?;
     let fit = fit_of(model, item).map_err(|skip| format!("That clip cannot pan: {skip}."))?;
-    let mut draft: Item = Item::clone(clip);
+    if moves.is_empty() {
+        return Err("No moves were given.".to_owned());
+    }
     let start = clip.start;
     let end = clip.start + clip.len;
-    let mut moves = moves.to_vec();
-    moves.sort_by_key(|m| m.time);
-    for m in &moves {
+    for m in moves {
         if m.time < start || m.time > end {
             return Err(format!(
                 "That time is outside the clip, which runs from {:.2}s to {:.2}s.",
@@ -532,79 +693,66 @@ pub fn pan(model: &Model, item: ItemId, moves: &[Move]) -> Result<Command, Strin
             ));
         }
     }
-    let window_at = |draft: &Item, at: Tick| {
-        let number = |property| value_at(draft, property, at);
-        fit.window_of(
-            number(KeyProperty::Scale),
-            number(KeyProperty::OffsetX),
-            number(KeyProperty::OffsetY),
-        )
-    };
-    let not_cropped = || "Pan moves need the clip in the Crop layout: apply Crop first.".to_owned();
-    let mut commands = Vec::new();
-    let mut key = |draft: &mut Item, at: Tick, window: Window, ease: &Ease| {
-        let placement = fit.placement(window);
-        for (property, value) in
-            PANNED
-                .into_iter()
-                .zip([placement.scale, placement.offset_x, placement.offset_y])
-        {
-            put_key(number_mut(draft, property), at, value, ease);
-            commands.push(Command::SetClipKey {
-                item,
-                property,
-                at,
-                value,
-                ease: ease.clone(),
-            });
+    let mut track = match Track::of(fit, clip)? {
+        Some(track) => track,
+        None => {
+            let number = |property| value_at(clip, property, clip.offset);
+            let here = fit
+                .window_of(
+                    number(KeyProperty::Scale),
+                    number(KeyProperty::OffsetX),
+                    number(KeyProperty::OffsetY),
+                )
+                .ok_or_else(|| {
+                    "Pan moves need the clip in the Crop layout: apply Crop first.".to_owned()
+                })?;
+            Track {
+                first: clip.offset,
+                start: here,
+                stops: Vec::new(),
+            }
         }
     };
-    let unkeyed = PANNED
-        .iter()
-        .all(|&p| !number_mut(&mut draft, p).is_keyed());
-    if unkeyed && !moves.is_empty() {
-        let here = window_at(&draft, clip.offset).ok_or_else(not_cropped)?;
-        key(&mut draft, clip.offset, here, &Ease::LINEAR);
+    for m in moves {
+        track.put(Stop {
+            at: clip.offset + (m.time - start),
+            window: m.window,
+            glide: m.glide,
+        });
     }
-    let mut previous = clip.offset;
-    for m in &moves {
-        let at = clip.offset + (m.time - start);
-        let glide = if m.glide.get() <= 0 { CUT } else { m.glide };
-        let from = (at - glide).max(previous);
-        if (at - from).get() > HAIR.get() {
-            let hold = window_at(&draft, from).ok_or_else(not_cropped)?;
-            key(&mut draft, from, hold, &Ease::LINEAR);
-        }
-        key(&mut draft, at, m.window, &PAN_EASE);
-        previous = at;
-    }
-    Ok(Command::Batch { commands })
+    Ok(Command::Batch {
+        commands: track.write(fit, item),
+    })
 }
 
-/// The edit that puts the window a cropped clip shows at `at`, on its
-/// content time, as keys there - replacing any within a hair - and leaves
-/// the keys around it alone: what dragging the window does once the clip
-/// pans.
+/// The edit that changes the window a panning clip holds at `at`, on its
+/// content time: the window of the last stop at or before it (or the
+/// start's), with every hold of it, so the pan stays a pan. What dragging
+/// the window does once the clip pans.
 pub fn key_window(
     model: &Model,
     item: ItemId,
     at: Tick,
     window: Window,
 ) -> Result<Command, String> {
+    let clip = model
+        .items
+        .get(item)
+        .ok_or_else(|| "There is no such clip on a timeline.".to_owned())?;
     let fit = fit_of(model, item).map_err(|skip| format!("That clip cannot pan: {skip}."))?;
-    let placement = fit.placement(window);
+    let mut track =
+        Track::of(fit, clip)?.ok_or_else(|| "That clip does not pan yet.".to_owned())?;
+    match track
+        .stops
+        .iter_mut()
+        .rev()
+        .find(|stop| stop.at <= at + HAIR)
+    {
+        Some(stop) => stop.window = window,
+        None => track.start = window,
+    }
     Ok(Command::Batch {
-        commands: PANNED
-            .into_iter()
-            .zip([placement.scale, placement.offset_x, placement.offset_y])
-            .map(|(property, value)| Command::SetClipKey {
-                item,
-                property,
-                at,
-                value,
-                ease: PAN_EASE,
-            })
-            .collect(),
+        commands: track.write(fit, item),
     })
 }
 
@@ -613,34 +761,4 @@ pub fn pans(clip: &Item) -> bool {
     clip.picture.scale.is_keyed()
         || clip.picture.offset_x.is_keyed()
         || clip.picture.offset_y.is_keyed()
-}
-
-/// One of a clip's panned numbers, to change.
-fn number_mut(clip: &mut Item, property: KeyProperty) -> &mut concat_doc::model::Animated<f64> {
-    match property {
-        KeyProperty::Scale => &mut clip.picture.scale,
-        KeyProperty::OffsetX => &mut clip.picture.offset_x,
-        _ => &mut clip.picture.offset_y,
-    }
-}
-
-/// A key put on the way `setClipKey` puts one: replacing any within a
-/// hair of it, the rest kept in order.
-fn put_key(number: &mut concat_doc::model::Animated<f64>, at: Tick, value: f64, ease: &Ease) {
-    number
-        .keys
-        .retain(|key| (key.at - at).get().abs() > HAIR.get());
-    let place = number
-        .keys
-        .iter()
-        .position(|key| key.at > at)
-        .unwrap_or(number.keys.len());
-    number.keys.insert(
-        place,
-        Key {
-            at,
-            value,
-            ease: ease.clone(),
-        },
-    );
 }

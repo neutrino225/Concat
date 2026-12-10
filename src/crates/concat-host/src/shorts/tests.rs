@@ -658,3 +658,80 @@ fn key_window_edits_the_key_at_a_time() {
     assert!(close(window_at(&h, id, 6.6).x, 0.5, 1e-6));
     assert!(close(window_at(&h, id, 2.0).x, 0.5, 1e-6));
 }
+
+#[test]
+fn editing_an_earlier_stop_moves_its_holds_too() {
+    let (mut h, id) = cropped();
+    let command = pan(m(&h), id, &[to(0.8, 5.0, 0.4), to(0.2, 9.0, 0.4)]).unwrap();
+    apply(&mut h, command);
+    let c = clip(&h, id);
+    // The playhead between the stops: the window held there is the first's.
+    let at = c.offset + (secs(7.0) - c.start);
+    let window = Window {
+        x: 0.3,
+        ..Window::default()
+    };
+    let command = key_window(m(&h), id, at, window).unwrap();
+    apply(&mut h, command);
+    for t in [5.0, 7.0, 8.5] {
+        assert!(close(window_at(&h, id, t).x, 0.3, 1e-6), "at {t}");
+    }
+    assert!(close(window_at(&h, id, 9.0).x, 0.2, 1e-6));
+    assert!(close(window_at(&h, id, 3.0).x, 0.5, 1e-6));
+}
+
+#[test]
+fn a_move_before_a_pan_holds_until_the_next() {
+    let (mut h, id) = cropped();
+    let command = pan(m(&h), id, &[to(0.2, 9.0, 0.4)]).unwrap();
+    apply(&mut h, command);
+    let command = pan(m(&h), id, &[to(0.8, 5.0, 0.4)]).unwrap();
+    apply(&mut h, command);
+    for (t, x) in [
+        (4.0, 0.5),
+        (5.0, 0.8),
+        (7.0, 0.8),
+        (8.6, 0.8),
+        (9.0, 0.2),
+        (11.0, 0.2),
+    ] {
+        assert!(close(window_at(&h, id, t).x, x, 1e-6), "at {t}");
+    }
+}
+
+#[test]
+fn hand_keyed_framing_is_not_written_over() {
+    let (mut h, id) = cropped();
+    let c = clip(&h, id);
+    apply(
+        &mut h,
+        Command::SetClipKey {
+            item: id,
+            property: KeyProperty::OffsetX,
+            at: c.offset,
+            value: 0.1,
+            ease: Ease::LINEAR,
+        },
+    );
+    let error = pan(m(&h), id, &[to(0.8, 5.0, 0.4)]).unwrap_err();
+    assert!(error.contains("by hand"), "{error}");
+}
+
+#[test]
+fn no_moves_is_refused() {
+    let (h, id) = cropped();
+    assert!(pan(m(&h), id, &[]).is_err());
+}
+
+#[test]
+fn deepest_zoom_reaches_the_edges_within_the_documents_offsets() {
+    let zoom = LAND.max_zoom();
+    for x in [0.0, 1.0] {
+        let p = LAND.placement(Window { x, y: 0.5, zoom });
+        assert!(p.offset_x.abs() <= 3.0 && p.offset_y.abs() <= 3.0, "{p:?}");
+        let back = LAND.window_of(p.scale, p.offset_x, p.offset_y).unwrap();
+        // Held at the picture's edge, not short of it.
+        let half = 0.5 / zoom * (1080.0 / 1920.0) / (608.0 / 1080.0) * (1080.0 / 1080.0);
+        assert!((back.x - x).abs() <= half + 0.01, "{back:?} for {x}");
+    }
+}

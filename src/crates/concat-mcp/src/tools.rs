@@ -459,7 +459,7 @@ pub fn catalogue() -> Vec<Tool> {
         method(
             "shorts_layout",
             "Vertical layout",
-            "Lays landscape clips out for a vertical (9:16) Short, as one undo step. `crop` fills the frame with a window of the picture: `x`, `y` its centre as shares of the source (0 to 1), `zoom` 1 and up. `fitBlur` shows the whole picture over its blurred copy. `off` puts it back. A window past the picture's edge is held at it; `shorts_window` reads what shows. Non-pictures are skipped and listed.",
+            "Lays landscape clips out for a vertical (9:16) Short, as one undo step. `crop` fills the frame with a window of the picture: `x`, `y` its centre as shares of the picture as cropped and flipped (0 to 1), `zoom` 1 and up. `fitBlur` shows the whole picture over its blurred copy. `off` puts it back. A window past the picture's edge is held at it; `shorts_window` reads what shows. Non-pictures are skipped and listed.",
             "shorts.layout",
             Summary,
         )
@@ -467,7 +467,7 @@ pub fn catalogue() -> Vec<Tool> {
         method(
             "shorts_pan",
             "Pan a cropped clip",
-            "Pans a clip in the crop layout: each move holds the window until `glide` seconds (default 0.4; 0 cuts) before its `time` (timeline seconds), then arrives at `x`, `y` (shares of the source) and `zoom`.",
+            "Pans a clip in the crop layout: each move holds the window until `glide` seconds (default 0.4; 0 cuts) before its `time` (timeline seconds), then arrives at `x`, `y` (as for `shorts_layout`) and `zoom` (unsaid: the move before's). Edits rewrite the whole pan, so holds follow.",
             "shorts.pan",
             Summary,
         ),

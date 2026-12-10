@@ -67,7 +67,7 @@ Tools are named for what they do, and their argument schemas are generated from 
 | Export | `export_start`, `export_status`, `export_wait` (with progress), `export_cancel` |
 | Looking | `preview_frame` (the composited frame as an image), `project_cover` (the project's cover as a PNG), `clips_bounds` (where each title and shape is drawn) |
 
-To cut a YouTube Short or a Reel from landscape footage: `project_set_video` to 1080x1920, `shorts_layout` with `{"kind": "crop"}` on every gameplay clip (centred, the crosshair), `shorts_pan` where the action moves (`x`, `y` are the window's centre as shares of the source, so `x: 0.9` is near its right edge), then `preview_frame` to look.
+To cut a YouTube Short or a Reel from landscape footage: `project_set_video` to 1080x1920, `shorts_layout` with `{"kind": "crop"}` on every gameplay clip (centred, the crosshair), `shorts_pan` where the action moves (`x`, `y` are the window's centre as shares of the picture as cropped, so `x: 0.8` is near its right edge; a window past the edge is held at it), then `preview_frame` to look.
 
 Edits stay in memory until `project_save`, as in the window. Times are seconds; a keyframe's position is a fraction of its clip (0 to 1); sizes and offsets are fractions of the frame.
 

@@ -525,7 +525,9 @@ impl Api {
                 path,
                 clip_id,
                 time,
-            } => Ok(Reply::ShortsWindow(self.shorts_window(&path, &clip_id, time)?)),
+            } => Ok(Reply::ShortsWindow(
+                self.shorts_window(&path, &clip_id, time)?,
+            )),
             Request::ProjectCover {
                 path,
                 output,
@@ -1092,9 +1094,15 @@ impl Api {
             })
             .collect();
         if applied.is_empty() {
-            return Err(ApiError::invalid(
-                "None of those clips is a picture that can take a vertical layout.",
-            ));
+            let reasons: Vec<String> = applied
+                .skipped
+                .iter()
+                .map(|(item, why)| format!("{item}: {why}"))
+                .collect();
+            return Err(ApiError::invalid(format!(
+                "None of those clips is a picture that can take a vertical layout ({}).",
+                reasons.join("; ")
+            )));
         }
         let view = self.apply_doc(path, applied.command)?;
         Ok(ShortsApplied { view, skipped })
@@ -1116,23 +1124,33 @@ impl Api {
             .get(item)
             .ok_or_else(|| ApiError::invalid(format!("no clip {clip} on any timeline")))?;
         let (start, offset) = (found.start, found.offset);
-        let mut planned = Vec::with_capacity(moves.len());
-        for (index, m) in moves.iter().enumerate() {
-            let time = concat_doc::Tick::from_display_seconds(m.time).ok_or_else(|| {
-                ApiError::invalid(format!("move {index}'s time is not a time"))
-            })?;
+        let mut planned: Vec<Move> = Vec::with_capacity(moves.len());
+        let mut ordered: Vec<&ShortsMove> = moves.iter().collect();
+        ordered.sort_by(|a, b| a.time.total_cmp(&b.time));
+        for (index, m) in ordered.into_iter().enumerate() {
+            let time = concat_doc::Tick::from_display_seconds(m.time)
+                .ok_or_else(|| ApiError::invalid(format!("move {index}'s time is not a time")))?;
             let glide = match m.glide {
                 None => DEFAULT_GLIDE,
-                Some(g) => concat_doc::TickDur::from_display_seconds(g.max(0.0))
-                    .ok_or_else(|| ApiError::invalid(format!("move {index}'s glide is not a time")))?,
+                Some(g) => {
+                    concat_doc::TickDur::from_display_seconds(g.max(0.0)).ok_or_else(|| {
+                        ApiError::invalid(format!("move {index}'s glide is not a time"))
+                    })?
+                }
             };
-            let zoom = match m.zoom {
-                Some(zoom) => zoom,
-                None => match shorts::read(model, item, offset + (time - start)) {
+            // Unsaid, the zoom is the one before it: the last move's, else
+            // what the clip shows there.
+            let zoom = match (m.zoom, planned.last()) {
+                (Some(zoom), _) => zoom,
+                (None, Some(last)) => last.window.zoom,
+                (None, None) => match shorts::read(model, item, offset + (time - start)) {
                     Ok(Read::Crop(window)) => window.zoom,
                     _ => 1.0,
                 },
             };
+            if !(m.x.is_finite() && m.y.is_finite() && zoom.is_finite()) {
+                return Err(ApiError::invalid(format!("move {index} is not a number")));
+            }
             planned.push(Move {
                 time,
                 window: Window {
@@ -1178,8 +1196,9 @@ impl Api {
                 found.offset + (t - found.start)
             }
         };
-        let read = shorts::read(model, item, at)
-            .map_err(|why| ApiError::invalid(format!("That clip has no vertical layout: {why}.")))?;
+        let read = shorts::read(model, item, at).map_err(|why| {
+            ApiError::invalid(format!("That clip has no vertical layout: {why}."))
+        })?;
         let max_zoom = shorts::fit_of(model, item).ok().map(|fit| fit.max_zoom());
         Ok(match read {
             Read::Crop(window) => ShortsWindowInfo {
@@ -3152,7 +3171,10 @@ mod tests {
         }
         let title = view(ok(api.dispatch(Request::EditApply {
             path: path.clone(),
-            command: Box::new(serde_json::from_value(json!({ "op": "addTextClip", "start": 0.0 })).expect("addTextClip")),
+            command: Box::new(
+                serde_json::from_value(json!({ "op": "addTextClip", "start": 0.0 }))
+                    .expect("addTextClip"),
+            ),
         })));
         ids.push(title.created_id.expect("a title"));
         (path, [ids[0].clone(), ids[1].clone(), ids[2].clone()])
@@ -3264,7 +3286,11 @@ mod tests {
                 glide: None,
             }],
         }));
-        assert!(outside.message.contains("outside the clip"), "{}", outside.message);
+        assert!(
+            outside.message.contains("outside the clip"),
+            "{}",
+            outside.message
+        );
     }
 
     #[test]
