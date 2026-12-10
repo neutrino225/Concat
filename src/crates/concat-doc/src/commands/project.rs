@@ -5,14 +5,14 @@
 
 use crate::id::TypedId;
 use crate::model::{
-    Background, CaptionLook, Content, Cover, Frame, Item, ItemId, LaneId, Media, MediaId, Sequence,
-    SequenceId,
+    Background, CaptionLook, Content, Cover, Entry, Frame, Item, ItemId, Lane, LaneId, Media,
+    MediaId, Model, Sequence, SequenceId,
 };
-use crate::time::Tick;
+use crate::time::{Tick, TickDur};
 
 use super::place::{Stack, is_free, lanes, nearest_gap};
 use super::speed::with_in_point;
-use super::{CommandError, Cue, Ed, LaneFlag, first_line, refuse};
+use super::{CommandError, Cue, Ed, LaneFlag, MIN_LEN, first_line, refuse};
 
 /// A caption look as a lane holds it: no words or runs of its own.
 fn tidy_look(look: &CaptionLook) -> CaptionLook {
@@ -311,6 +311,201 @@ impl Ed<'_> {
         Ok(())
     }
 
+    /// `duplicateTimeline`.
+    pub(crate) fn duplicate_timeline(
+        &mut self,
+        sequence: SequenceId,
+        span: Option<(Tick, Tick)>,
+        frame: Option<&Frame>,
+        name: Option<&str>,
+    ) -> Result<(), CommandError> {
+        let Some(source) = self.d.sequences.get(sequence).cloned() else {
+            return refuse("There is no such timeline.");
+        };
+        if let Some((from, to)) = span
+            && to <= from
+        {
+            return refuse("The stretch to copy ends before it starts.");
+        }
+        let mut copy = Sequence::clone(&source);
+        copy.name = name
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map_or_else(|| format!("{} copy", source.name), str::to_owned);
+        if let Some(frame) = frame {
+            copy.frame = frame.clone();
+        }
+        let shift = span.map_or(TickDur::ZERO, |(from, _)| from - Tick::ZERO);
+        let mut markers = Vec::new();
+        for entry in &source.markers {
+            let Some(marker) = entry.known() else {
+                continue;
+            };
+            if let Some((from, to)) = span
+                && (marker.at < from || marker.at >= to)
+            {
+                continue;
+            }
+            let mut marker = marker.clone();
+            marker.id = self.mint()?;
+            marker.at = marker.at - shift;
+            markers.push(Entry::Known(marker));
+        }
+        copy.markers = markers;
+        let id: SequenceId = self.mint()?;
+        self.d.sequences.insert(id, copy)?;
+
+        // The lanes, in order, then what is on them.
+        let mut copied = Vec::new();
+        let mut map = std::collections::BTreeMap::new();
+        for lane in lanes(self.d, sequence) {
+            let Some(old) = self.d.lanes.get(lane).cloned() else {
+                continue;
+            };
+            let mut new = Lane::clone(&old);
+            new.sequence = id;
+            let new_lane: LaneId = self.mint()?;
+            self.d.lanes.insert(new_lane, new)?;
+            let on: Vec<ItemId> = self
+                .d
+                .items
+                .index()
+                .on_lane(lane)
+                .map(|(item, _, _)| item)
+                .collect();
+            for old_id in on {
+                let item = self.item(old_id)?;
+                let mut item = self.copy_of(&item)?;
+                item.lane = new_lane;
+                let new_id = self.insert_item(item)?;
+                map.insert(old_id, new_id);
+                copied.push(new_id);
+            }
+        }
+        // What a copy names - the clip it is tied to, the one it is heard
+        // through - is its copy, or nothing when that was not copied.
+        for &new_id in &copied {
+            self.update(new_id, |item| {
+                if let Some(to) = item.link.as_ref().map(|link| link.to) {
+                    match map.get(&to) {
+                        Some(copy) => {
+                            if let Some(link) = item.link.as_mut() {
+                                link.to = *copy;
+                            }
+                        }
+                        None => item.link = None,
+                    }
+                }
+                if let Some(clip) = item.heard.as_ref().map(|heard| heard.clip) {
+                    match map.get(&clip) {
+                        Some(copy) => {
+                            if let Some(heard) = item.heard.as_mut() {
+                                heard.clip = *copy;
+                            }
+                        }
+                        None => item.heard = None,
+                    }
+                }
+            })?;
+        }
+
+        if let Some((from, to)) = span {
+            // Which whole copy each piece is cut from, so what was tied to
+            // a clip can be tied to the piece of it that is kept.
+            let mut root: std::collections::BTreeMap<ItemId, ItemId> =
+                copied.iter().map(|id| (*id, *id)).collect();
+            for cut in [from, to] {
+                for item in items_of(self.d, id) {
+                    if let Some(tail) = self.split_one(item, cut, TickDur::ZERO)? {
+                        let of = root.get(&item).copied().unwrap_or(item);
+                        root.insert(tail, of);
+                    }
+                }
+            }
+            let mut outside = Vec::new();
+            for item_id in items_of(self.d, id) {
+                let item = self.item(item_id)?;
+                let end = item.start + item.len;
+                if end <= from || item.start >= to || item.len < MIN_LEN {
+                    outside.push(item_id);
+                }
+            }
+            self.retie(id, &root, &outside)?;
+            if !outside.is_empty() {
+                self.remove_clips(&outside, false)?;
+            }
+            for item in items_of(self.d, id) {
+                self.update(item, |item| item.start = item.start - shift)?;
+            }
+        }
+
+        self.d.view.showing = Some(id);
+        self.d.view.tabs.push(id);
+        self.out.created = Some(id.any());
+        Ok(())
+    }
+
+    /// Ties each item of `sequence` that is kept - not in `going` - and
+    /// whose link or caption names a clip, to the kept piece of that clip
+    /// it overlaps most; to nothing when none of it is kept. `root` says
+    /// which whole clip each piece was cut from.
+    fn retie(
+        &mut self,
+        sequence: SequenceId,
+        root: &std::collections::BTreeMap<ItemId, ItemId>,
+        going: &[ItemId],
+    ) -> Result<(), CommandError> {
+        let kept: Vec<(ItemId, Tick, Tick)> = items_of(self.d, sequence)
+            .into_iter()
+            .filter(|id| !going.contains(id))
+            .filter_map(|id| {
+                let item = self.d.items.get(id)?;
+                Some((id, item.start, item.start + item.len))
+            })
+            .collect();
+        let best = |piece: ItemId, start: Tick, end: Tick| -> Option<ItemId> {
+            let of = root.get(&piece).copied().unwrap_or(piece);
+            kept.iter()
+                .filter(|(id, _, _)| root.get(id).copied().unwrap_or(*id) == of)
+                .max_by_key(|(_, s, e)| {
+                    let overlap = (*e).min(end) - (*s).max(start);
+                    overlap.max(TickDur::ZERO)
+                })
+                .map(|(id, _, _)| *id)
+        };
+        for &(id, start, end) in &kept {
+            let Some(item) = self.d.items.get(id).cloned() else {
+                continue;
+            };
+            let link = item.link.as_ref().map(|link| best(link.to, start, end));
+            let heard = item.heard.as_ref().map(|heard| best(heard.clip, start, end));
+            if link.is_none() && heard.is_none() {
+                continue;
+            }
+            self.update(id, |item| {
+                match link {
+                    Some(Some(to)) => {
+                        if let Some(link) = item.link.as_mut() {
+                            link.to = to;
+                        }
+                    }
+                    Some(None) => item.link = None,
+                    None => {}
+                }
+                match heard {
+                    Some(Some(clip)) => {
+                        if let Some(heard) = item.heard.as_mut() {
+                            heard.clip = clip;
+                        }
+                    }
+                    Some(None) => item.heard = None,
+                    None => {}
+                }
+            })?;
+        }
+        Ok(())
+    }
+
     /// `removeTimeline`.
     pub(crate) fn remove_timeline(&mut self, sequence: SequenceId) -> Result<(), CommandError> {
         if !self.d.sequences.contains(sequence) {
@@ -381,4 +576,18 @@ impl Ed<'_> {
         tabs.insert(index, sequence);
         Ok(())
     }
+}
+
+/// Every item on a sequence's lanes.
+fn items_of(m: &Model, sequence: SequenceId) -> Vec<ItemId> {
+    lanes(m, sequence)
+        .into_iter()
+        .flat_map(|lane| {
+            m.items
+                .index()
+                .on_lane(lane)
+                .map(|(item, _, _)| item)
+                .collect::<Vec<_>>()
+        })
+        .collect()
 }

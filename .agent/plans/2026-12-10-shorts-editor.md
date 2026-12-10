@@ -53,6 +53,11 @@ An agent does the same with the MCP tools `shorts_layout`, `shorts_pan` and `sho
   - the API keeps the previous move's zoom and gives the skip reasons;
   - the MCP and docs wording on x and y is fixed.
 - [x] (2026-12-10) Milestone 7: deferred without a prototype; see the Decision Log.
+- [x] (2026-12-11 01:10) Review fixes built and tested on the pinned 1.95.0 toolchain: concat-host shorts 30/30, concat-api 49/49, concat-mcp 11/11 and e2e 4/4, `cargo check -p concat` clean. Commit 43dc5a2b.
+- [ ] Milestone 8: `duplicateTimeline` in concat-doc.
+- [ ] Milestone 9: export a chosen timeline and range.
+- [ ] Milestone 10: a Short from a range (host, API `shorts.create`, MCP `shorts_create`).
+- [ ] Milestone 11: editor In/Out marks, New Short, and the Export dialog's Timeline and Range.
 - [ ] Final: the CI gate is green and the app walkthrough is repeated on the final build.
 
 
@@ -132,6 +137,9 @@ An agent does the same with the MCP tools `shorts_layout`, `shorts_pan` and `sho
 - Decision: In the editor, dragging the window on a clip that already pans changes the keys at the playhead (`shorts::key_window`) instead of adding a move with a glide of `HAIR` as first planned. No `shorts_release` callback: `Studio::apply_knob` already folds edits of one knob that come within a moment of each other into one undo step.
   Rationale: A move with a tiny glide would write a hold key 1 ms before the playhead on every drag event. Editing the key in place is what a person dragging expects.
   Date/Author: 2026-12-10, Claude.
+- Decision: Export a Short both ways: as a timeline of its own made from a range, and as a marked range of any timeline. Both are built on one new document edit, `duplicateTimeline` with an optional span, and range export runs it on a scratch copy of the document.
+  Rationale: The owner chose "Both". Cutting with the document's own split keeps keys, speed, fades and transitions right; trimming flattened export clips would have to redo each of those by hand. Nested timelines exist in the model, but nothing can make one and the exporter skips them.
+  Date/Author: 2026-12-11, owner and Claude.
 - Decision: Defer Milestone 7 (auto-follow a person) without building the prototype.
   Rationale: Auto-follow tracks a *person* with the segmentation model. The owner's footage is first-person Warzone gameplay with no face cam, where the player is never on screen, so person segmentation has nothing to follow; the plan already expected gameplay to "find little or nothing". The prototype's pass test also needs a talking-head clip the owner does not record. Revisit when a face cam is recorded, or with a different signal for gameplay (for example motion or the action's saliency), as a plan of its own.
   Date/Author: 2026-12-10, Claude.
@@ -307,6 +315,27 @@ Keep the feature only if the talking-head centres follow the person within about
 7. Map decoded file times back to content time through `MediaCut.time`, which accounts for speed and speed curves.
 
 Expose it as the API method `shorts.follow`. It runs as a background job with progress and done or failed events, shaped like the stabilize job's. Add the MCP tool `shorts_follow`, and a "Follow person" button in the panel.
+
+**Milestones 8 to 11: exporting a Short on its own.** Added 2026-12-11 at the owner's request: "I should be able to export shorts without having to export the entire project". Today every export renders the whole timeline that is showing, from 0 to its end (`concat_host::export::request_for` reads `view.showing`; `ExportSpec` has no timeline or range). The owner chose both remedies: a Short as a timeline of its own, made from a stretch of the main edit, and exporting a marked range of any timeline.
+
+Both rest on one new document edit, so the cutting is done by the document's own split, which already keeps keyframes, speed, fades and transitions right, rather than by trimming flattened export clips by hand.
+
+**Milestone 8: `duplicateTimeline` in `concat-doc`.** Add `Command::DuplicateTimeline { sequence, span: Option<(Tick, Tick)>, frame: Option<Frame>, name: Option<String> }`, implemented in `src/crates/concat-doc/src/commands/project.rs` beside `add_timeline`. It:
+1. mints a sequence that copies the source's background, linkage and markers, with the given frame (else the source's) and name (else "<source name> copy");
+2. copies every lane in order (visible, muted, captions kept) and every item on them with `copy_of`, remapping `link.to` and `heard.clip` to the copies (or dropping them when their clip was not copied);
+3. with a span, splits every copied item at its two ends with `split_one`, removes what falls outside, and moves what is left back by the span's start, together with the markers;
+4. shows the new timeline in a tab of its own and answers with its id.
+
+It is one undo step. It refuses an unknown timeline and an empty or reversed span. Tests in `src/crates/concat-doc/tests/commands.rs`: a whole copy is equal apart from ids; a span keeps a clip's keys at the same picture moment and its speed; links follow; undo removes everything.
+
+**Milestone 9: export a chosen timeline and range.** `ExportSpec` (in `concat-host`) gains `timeline: Option<String>` (a sequence id) and `from`/`to: Option<f64>` (timeline seconds). `request_for` and the out-of-process `export_apart::Order` export the named timeline, else the one showing. With a range, they work on a scratch copy of the document: apply `duplicateTimeline` with the span, then flatten the new sequence, with `effect_time_offset` set to the range's start so shader clocks keep their place. The API's `export.run` and the MCP `export_start` tool get the fields through `ExportSpec`. Tests: an export of 2 to 4 seconds is 2 seconds long; a named, non-showing timeline is the one rendered.
+
+**Milestone 10: a Short from a range.** In `concat_host::shorts`, `short_from(model, sequence, span, frame) -> Vec<Command>` is a two-step recipe: `duplicateTimeline` with the span and a 1080x1920 frame (else the given one), then `layout(Crop)` over the picture clips it made. These are two steps because a batch cannot name ids minted inside it. Add the API request `shorts.create { path, timeline?, from, to, width?, height?, layout? }`, answering with the new timeline's id and the skipped clips, and the MCP tool `shorts_create`. The owner's flow for agents becomes: `shorts_create` for each highlight, `shorts_pan` where needed, then `export_start` with `timeline`.
+
+**Milestone 11: the editor.**
+- In and Out marks on the timeline: the keys I and O set them at the playhead and Alt+X clears them, and the ruler shades the span between them. The marks are view state kept in `Studio`, not in the document.
+- "New Short from In to Out" in the Shorts section, and in the timeline's context menu when there is a span. Without marks, the span of the selected clips is used.
+- The Export dialog gains "Timeline" (the tabs) and "Range: Whole timeline / In to Out", the latter enabled only when marks are set.
 
 
 ## Concrete Steps

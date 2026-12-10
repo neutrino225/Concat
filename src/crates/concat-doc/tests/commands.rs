@@ -2464,3 +2464,147 @@ fn labels_are_plain_words() {
         "Split clip"
     );
 }
+
+// ----- Duplicating a timeline -----
+
+/// The items on a sequence's lanes, lane by lane, each by its start.
+fn items_on(h: &Hist, sequence: SequenceId) -> Vec<(ItemId, Item)> {
+    let mut out = Vec::new();
+    for (lane, _) in m(h).lanes.index().of(sequence) {
+        let mut on: Vec<(ItemId, Item)> = m(h)
+            .items
+            .index()
+            .on_lane(lane)
+            .map(|(id, _, _)| (id, item(h, id)))
+            .collect();
+        on.sort_by_key(|(_, i)| i.start);
+        out.extend(on);
+    }
+    out
+}
+
+#[test]
+fn a_whole_copy_has_the_same_clips_and_shows() {
+    let mut h = project();
+    let first = showing(&h);
+    let a = add_media(&mut h, video("a", 2.0));
+    clip_at(&mut h, a, 0.0);
+    clip_at(&mut h, a, 3.0);
+    let copy: SequenceId = created(&exec(
+        &mut h,
+        Command::DuplicateTimeline {
+            sequence: first,
+            span: None,
+            frame: None,
+            name: None,
+        },
+    ));
+    assert_eq!(showing(&h), copy);
+    assert_eq!(m(&h).view.tabs, vec![first, copy]);
+    assert_eq!(m(&h).sequences.get(copy).unwrap().name, "Timeline 1 copy");
+    assert_eq!(
+        m(&h).lanes.index().of(copy).count(),
+        m(&h).lanes.index().of(first).count()
+    );
+    let (old, new) = (items_on(&h, first), items_on(&h, copy));
+    assert_eq!(old.len(), 2);
+    assert_eq!(new.len(), 2);
+    for ((old_id, o), (new_id, n)) in old.iter().zip(&new) {
+        assert_ne!(old_id, new_id);
+        assert_eq!((o.start, o.len, o.offset), (n.start, n.len, n.offset));
+    }
+}
+
+#[test]
+fn a_span_keeps_what_is_inside_moved_to_zero() {
+    let mut h = project();
+    let first = showing(&h);
+    let a = add_media(&mut h, video("a", 2.0));
+    let one = clip_at(&mut h, a, 0.0);
+    clip_at(&mut h, a, 2.0);
+    clip_at(&mut h, a, 5.0);
+    exec(
+        &mut h,
+        Command::SetClipKey {
+            item: one,
+            property: KeyProperty::Scale,
+            at: secs(1.5),
+            value: 2.0,
+            ease: Ease::LINEAR,
+        },
+    );
+    let frame = Frame {
+        width: std::num::NonZeroU32::new(1080).unwrap(),
+        height: std::num::NonZeroU32::new(1920).unwrap(),
+        ..m(&h).sequences.get(first).unwrap().frame.clone()
+    };
+    let copy: SequenceId = created(&exec(
+        &mut h,
+        Command::DuplicateTimeline {
+            sequence: first,
+            span: Some((secs(1.0), secs(3.0))),
+            frame: Some(frame.clone()),
+            name: Some("  Short 1 ".into()),
+        },
+    ));
+    let s = m(&h).sequences.get(copy).unwrap();
+    assert_eq!(s.name, "Short 1");
+    assert_eq!(s.frame, frame);
+    let new = items_on(&h, copy);
+    assert_eq!(new.len(), 2, "the clip after the span is let go");
+    let (_, head) = &new[0];
+    assert_eq!((head.start, head.len, head.offset), (Tick::ZERO, len(1.0), secs(1.0)));
+    assert_eq!(
+        head.picture.scale.keys[0].at,
+        secs(1.5),
+        "a key stays at its moment of the picture"
+    );
+    let (_, tail) = &new[1];
+    assert_eq!((tail.start, tail.len, tail.offset), (secs(1.0), len(1.0), Tick::ZERO));
+    // The source is as it was.
+    assert_eq!(items_on(&h, first).len(), 3);
+    assert_eq!(item(&h, one).len, len(2.0));
+}
+
+#[test]
+fn a_copy_keeps_its_links_among_the_copies() {
+    let mut h = project();
+    let first = showing(&h);
+    let a = add_media(&mut h, video("a", 2.0));
+    let one = clip_at(&mut h, a, 0.0);
+    exec(&mut h, Command::DetachAudio { item: one });
+    let copy: SequenceId = created(&exec(
+        &mut h,
+        Command::DuplicateTimeline {
+            sequence: first,
+            span: Some((secs(0.5), secs(1.5))),
+            frame: None,
+            name: None,
+        },
+    ));
+    let new = items_on(&h, copy);
+    assert_eq!(new.len(), 2);
+    let ids: Vec<ItemId> = new.iter().map(|(id, _)| *id).collect();
+    let linked: Vec<ItemId> = new
+        .iter()
+        .filter_map(|(_, i)| i.link.as_ref().map(|l| l.to))
+        .collect();
+    assert_eq!(linked.len(), 1, "the sound is still tied to its picture");
+    assert!(ids.contains(&linked[0]), "and to the copy, not the source");
+}
+
+#[test]
+fn duplicating_refuses_an_empty_span() {
+    let mut h = project();
+    let first = showing(&h);
+    let refused = try_exec(
+        &mut h,
+        Command::DuplicateTimeline {
+            sequence: first,
+            span: Some((secs(2.0), secs(2.0))),
+            frame: None,
+            name: None,
+        },
+    );
+    assert!(matches!(refused, Err(CommandError::Refused(_))));
+}

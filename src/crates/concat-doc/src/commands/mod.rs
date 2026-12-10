@@ -871,6 +871,22 @@ pub enum Command {
     /// highest in use, in the frame of the one showing, shown in a tab
     /// of its own. Answers with the sequence.
     AddTimeline,
+    /// `duplicateTimeline`: a copy of a sequence - its lanes, clips,
+    /// background and markers - in a tab of its own, showing. With a
+    /// span, only what is between its two times is kept, cut there as a
+    /// split cuts, and moved to start at zero; a piece shorter than
+    /// [`MIN_LEN`] at either end is let go. With a frame, the copy has
+    /// that size and rate. Answers with the sequence.
+    DuplicateTimeline {
+        /// The sequence copied.
+        sequence: SequenceId,
+        /// From and to, on its timeline.
+        span: Option<(Tick, Tick)>,
+        /// The copy's frame; none keeps the source's.
+        frame: Option<Frame>,
+        /// The copy's name; none, or blank, is "<name> copy".
+        name: Option<String>,
+    },
     /// `removeTimeline`: a sequence with its lanes and clips; the tab
     /// showing moves to a neighbour. A project keeps one, and a sequence
     /// placed inside another is not taken out.
@@ -1017,6 +1033,7 @@ impl Command {
                 ..
             } => "Mute lane",
             Command::AddTimeline => "New timeline",
+            Command::DuplicateTimeline { .. } => "Duplicate timeline",
             Command::RemoveTimeline { .. } => "Delete timeline",
             Command::SetTimelineVideo { .. } => "Timeline format",
             Command::SetTimelineBackground { .. } => "Timeline background",
@@ -1419,6 +1436,12 @@ impl Ed<'_> {
             C::RemoveTrack { lane } => self.remove_lane(*lane),
             C::SetTrackFlag { lane, flag, value } => self.set_lane_flag(*lane, *flag, *value),
             C::AddTimeline => self.add_timeline(),
+            C::DuplicateTimeline {
+                sequence,
+                span,
+                frame,
+                name,
+            } => self.duplicate_timeline(*sequence, *span, frame.as_ref(), name.as_deref()),
             C::RemoveTimeline { sequence } => self.remove_timeline(*sequence),
             C::SetTimelineVideo { sequence, frame } => {
                 self.sequence_mut(*sequence, |s| s.frame = frame.clone())
