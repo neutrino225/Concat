@@ -17,6 +17,9 @@ concat-server.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+# Already in the build through concat-api: the e2e test writes a picture
+# to import and reads back the frame the server draws.
+png = "0.17"
 tempfile = "3"
 
 [lints]

@@ -57,6 +57,10 @@ pub fn view(view: &Value) -> Value {
     if let Some(created) = view.get("createdId").filter(|id| !id.is_null()) {
         summary["createdId"] = created.clone();
     }
+    // A vertical layout's clips left alone, and why.
+    if let Some(skipped) = view.get("skipped").filter(|list| list.is_array()) {
+        summary["skipped"] = skipped.clone();
+    }
     summary
 }
 

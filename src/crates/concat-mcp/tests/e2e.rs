@@ -334,6 +334,145 @@ fn an_agent_edits_previews_and_exports_a_project_headless() {
     agent.end();
 }
 
+/// A landscape picture, bright everywhere: a gradient over a mid grey.
+fn write_landscape(path: &Path, width: u32, height: u32) {
+    let file = std::fs::File::create(path).expect("picture");
+    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), width, height);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut pixels = Vec::with_capacity((width * height * 3) as usize);
+    for y in 0..height {
+        for x in 0..width {
+            pixels.extend([
+                (100 + x * 155 / width) as u8,
+                (100 + y * 155 / height) as u8,
+                160,
+            ]);
+        }
+    }
+    let mut writer = encoder.write_header().expect("header");
+    writer.write_image_data(&pixels).expect("pixels");
+}
+
+/// The rows of a PNG, as RGBA or RGB bytes, and its size.
+fn read_png(bytes: &[u8]) -> (Vec<u8>, u32, u32, usize) {
+    let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    let mut reader = decoder.read_info().expect("a PNG");
+    let mut pixels = vec![0; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut pixels).expect("a frame");
+    let channels = info.color_type.samples();
+    pixels.truncate(info.buffer_size());
+    (pixels, info.width, info.height, channels)
+}
+
+/// Whether a row of the frame is black from end to end.
+fn black_row(pixels: &[u8], width: u32, channels: usize, row: u32) -> bool {
+    let stride = width as usize * channels;
+    pixels[row as usize * stride..(row as usize + 1) * stride]
+        .chunks(channels)
+        .all(|pixel| pixel[..3].iter().all(|&c| c < 16))
+}
+
+#[test]
+fn an_agent_crops_landscape_footage_into_a_short() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let home = scratch.path();
+    let mut agent = Agent::spawn(home, "headless", &[]);
+    agent.ask(
+        "initialize",
+        json!({
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": { "name": "e2e", "version": "1" },
+        }),
+    );
+    agent.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+
+    let picture = home.join("gameplay.png");
+    write_landscape(&picture, 320, 180);
+    agent.tool(
+        "project_create",
+        json!({
+            "location": home.to_string_lossy(),
+            "name": "Short",
+            "video": { "width": 180, "height": 320, "rateNum": 30, "rateDen": 1 },
+        }),
+    );
+    let path = home.join("Short").to_string_lossy().into_owned();
+    let imported = agent.tool(
+        "media_import",
+        json!({ "path": path, "file": picture.to_string_lossy() }),
+    );
+    let media = imported["structuredContent"]["createdId"].clone();
+    let placed = agent.tool(
+        "edit_apply",
+        json!({ "path": path, "command": { "op": "addClipAtFirstFree", "mediaId": media, "start": 0.0 } }),
+    );
+    let clip = placed["structuredContent"]["createdId"].clone();
+
+    let letterboxed = |agent: &mut Agent| {
+        let frame = agent.tool("preview_frame", json!({ "path": path, "time": 0.5 }));
+        let data = frame["content"][0]["data"].as_str().expect("a picture");
+        let bytes = base64_decode(data);
+        let (pixels, width, height, channels) = read_png(&bytes);
+        assert_eq!((width, height), (180, 320));
+        black_row(&pixels, width, channels, 2) && black_row(&pixels, width, channels, height - 3)
+    };
+    assert!(letterboxed(&mut agent), "fitted, a landscape picture leaves bars");
+
+    let laid = agent.tool(
+        "shorts_layout",
+        json!({ "path": path, "clipIds": [clip], "layout": { "kind": "crop" } }),
+    );
+    assert_eq!(laid["structuredContent"]["canUndo"], true, "{laid}");
+    assert!(!letterboxed(&mut agent), "cropped, it fills the frame");
+
+    let window = agent.tool(
+        "shorts_window",
+        json!({ "path": path, "clipId": clip, "time": 0.5 }),
+    );
+    assert_eq!(window["structuredContent"]["layout"], "crop", "{window}");
+
+    agent.tool(
+        "shorts_pan",
+        json!({ "path": path, "clipId": clip, "moves": [{ "time": 2.0, "x": 1.0, "y": 0.5 }] }),
+    );
+    let panned = agent.tool(
+        "shorts_window",
+        json!({ "path": path, "clipId": clip, "time": 2.0 }),
+    );
+    let x = panned["structuredContent"]["x"].as_f64().expect("x");
+    assert!(x > 0.75, "held at the right edge: {panned}");
+
+    agent.end();
+}
+
+/// Standard base64, as the server sends a picture.
+fn base64_decode(text: &str) -> Vec<u8> {
+    fn value(c: u8) -> Option<u32> {
+        Some(match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        } as u32)
+    }
+    let mut out = Vec::with_capacity(text.len() * 3 / 4);
+    let (mut buffer, mut bits) = (0u32, 0);
+    for c in text.bytes().filter_map(value) {
+        buffer = (buffer << 6) | c;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buffer >> bits) as u8);
+            buffer &= (1 << bits) - 1;
+        }
+    }
+    out
+}
+
 #[test]
 fn a_modern_client_discovers_and_is_told_which_versions_are_spoken() {
     let scratch = tempfile::tempdir().expect("scratch");

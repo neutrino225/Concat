@@ -457,6 +457,29 @@ pub fn catalogue() -> Vec<Tool> {
         )
         .reading(),
         method(
+            "shorts_layout",
+            "Vertical layout",
+            "Lays landscape clips out for a vertical (9:16) Short, as one undo step. `crop` fills the frame with a window of the picture: `x`, `y` its centre as shares of the source (0 to 1), `zoom` 1 and up. `fitBlur` shows the whole picture over its blurred copy. `off` puts it back. A window past the picture's edge is held at it; `shorts_window` reads what shows. Non-pictures are skipped and listed.",
+            "shorts.layout",
+            Summary,
+        )
+        .idempotent(),
+        method(
+            "shorts_pan",
+            "Pan a cropped clip",
+            "Pans a clip in the crop layout: each move holds the window until `glide` seconds (default 0.4; 0 cuts) before its `time` (timeline seconds), then arrives at `x`, `y` (shares of the source) and `zoom`.",
+            "shorts.pan",
+            Summary,
+        ),
+        method(
+            "shorts_window",
+            "Read a vertical layout",
+            "The layout a clip shows at `time` (timeline seconds): crop, fitBlur, off or custom, with the crop window's `x`, `y`, `zoom` and `maxZoom`.",
+            "shorts.window",
+            Raw,
+        )
+        .reading(),
+        method(
             "shapes_list",
             "List stickers",
             "Every card on the Stickers page, in order: its `id` and the `style` it places. Lay one with `edit_apply` and an `addShapeClip` command carrying the card's style, so it lands as the editor's own card would.",
@@ -1133,6 +1156,18 @@ mod tests {
             ),
             ("effects_list", json!({ "kind": "transition" })),
             ("template_list", json!({})),
+            (
+                "shorts_layout",
+                json!({ "path": "/tmp/Cut", "clipIds": ["c1"], "layout": { "kind": "crop", "x": 0.6 } }),
+            ),
+            (
+                "shorts_pan",
+                json!({ "path": "/tmp/Cut", "clipId": "c1", "moves": [{ "time": 3.0, "x": 0.9, "y": 0.2, "glide": 0.4 }] }),
+            ),
+            (
+                "shorts_window",
+                json!({ "path": "/tmp/Cut", "clipId": "c1", "time": 3.0 }),
+            ),
             ("shapes_list", json!({})),
             ("clips_bounds", json!({ "path": "/tmp/Cut" })),
             (
