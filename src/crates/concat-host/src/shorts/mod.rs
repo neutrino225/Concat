@@ -1,0 +1,646 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Jareer Abdullah and Concat contributors
+
+//! Vertical layouts: a landscape picture made to fill a portrait frame,
+//! as a YouTube Short or a Reel is, by the clip's own scale and offsets.
+//!
+//! The person and the agent think of a *window*: the part of the source
+//! the frame shows, its centre as shares of the picture and its zoom. The
+//! document thinks of a scale over the fitted size and offsets as shares
+//! of the frame. This module turns one into the other, the way the
+//! renderer places a picture ([`concat_render::plan::Geometry::of`]), and
+//! builds the edits - one [`Command::Batch`] each, so one undo step - for
+//! the three layouts and for pans across the source.
+//!
+//! Nothing is stored about a layout: it is read back from the clip's
+//! numbers ([`read`]).
+
+use concat_doc::commands::{Command, HAIR, ItemPatch, KeyProperty};
+use concat_doc::model::{Background, Content, Ease, Item, ItemId, Key, MediaKind, Model, Take};
+use concat_doc::{Tick, TickDur};
+
+#[cfg(test)]
+mod tests;
+
+/// The part of a source picture a frame shows: its centre, as shares of
+/// the picture's width and height from its top-left, and how far in it is
+/// zoomed. Zoom 1 is the largest window of the frame's shape that fits in
+/// the picture; 2 is half that each way.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Window {
+    /// The centre across, 0 at the left edge to 1 at the right.
+    pub x: f64,
+    /// The centre down, 0 at the top to 1 at the bottom.
+    pub y: f64,
+    /// How far in; 1 or more.
+    pub zoom: f64,
+}
+
+impl Default for Window {
+    fn default() -> Window {
+        Window {
+            x: 0.5,
+            y: 0.5,
+            zoom: 1.0,
+        }
+    }
+}
+
+/// A picture and the frame it is placed in: what the window maths needs.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Fit {
+    /// The source's size in pixels once its crop is cut off.
+    pub source: (f64, f64),
+    /// The frame's size in pixels.
+    pub frame: (f64, f64),
+}
+
+/// A clip's placement in the document's own terms.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Placement {
+    /// The factor over the fitted size.
+    pub scale: f64,
+    /// Across from centred, as a share of the frame's width.
+    pub offset_x: f64,
+    /// Down from centred, as a share of the frame's height.
+    pub offset_y: f64,
+}
+
+/// Why a clip cannot take a vertical layout.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Skip {
+    /// It has no picture of a file: a sound, a title, a shape, a nest.
+    NotPicture,
+    /// Its file's picture size was never found, so it cannot be framed.
+    NoSize,
+    /// It is not on any timeline of this project.
+    Missing,
+}
+
+impl std::fmt::Display for Skip {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Skip::NotPicture => "not a video or a picture",
+            Skip::NoSize => "its picture size is not known",
+            Skip::Missing => "no such clip on a timeline",
+        })
+    }
+}
+
+/// A little inside each edge, in output pixels, so the renderer's own
+/// single-precision placing never shows a hairline of background.
+const EDGE_MARGIN: f64 = 0.05;
+
+/// The largest scale the document keeps.
+const MOST_SCALE: f64 = 8.0;
+
+/// How close two numbers are taken to be the same, when reading a layout
+/// back.
+const CLOSE: f64 = 1e-6;
+
+/// The picture's size and frame for a clip, the way the renderer sees
+/// them: the file's size with the clip's crop cut off, and its timeline's
+/// frame.
+pub fn fit_of(model: &Model, item: ItemId) -> Result<Fit, Skip> {
+    let Some(clip) = model.items.get(item) else {
+        return Err(Skip::Missing);
+    };
+    let file = picture_file(model, clip)?;
+    let Some(size) = file else {
+        return Err(Skip::NoSize);
+    };
+    let frame = frame_of(model, clip).ok_or(Skip::Missing)?;
+    let crop = clip
+        .picture
+        .crop
+        .map_or([0.0; 4], |c| [c.left, c.top, c.right, c.bottom]);
+    let [_, _, cw, ch] = concat_render::plan::Crop::of(crop).rect(size.0 as u32, size.1 as u32);
+    Ok(Fit {
+        source: (f64::from(cw), f64::from(ch)),
+        frame,
+    })
+}
+
+/// The file size of a clip's picture, or why it has none. `Ok(None)` is
+/// a picture whose size was never probed.
+fn picture_file(model: &Model, clip: &Item) -> Result<Option<(f64, f64)>, Skip> {
+    let Content::Media(cut) = &clip.content else {
+        return Err(Skip::NotPicture);
+    };
+    if cut.take != Take::Whole {
+        return Err(Skip::NotPicture);
+    }
+    let Some(file) = model.media.get(cut.media) else {
+        return Err(Skip::Missing);
+    };
+    if !matches!(file.kind, MediaKind::Video | MediaKind::Image) {
+        return Err(Skip::NotPicture);
+    }
+    Ok(file
+        .size
+        .map(|s| (f64::from(s.width.get()), f64::from(s.height.get()))))
+}
+
+/// The frame size of the timeline a clip is on.
+fn frame_of(model: &Model, clip: &Item) -> Option<(f64, f64)> {
+    let lane = model.lanes.get(clip.lane)?;
+    let sequence = model.sequences.get(lane.sequence)?;
+    Some((
+        f64::from(sequence.frame.width.get()),
+        f64::from(sequence.frame.height.get()),
+    ))
+}
+
+impl Fit {
+    /// The picture's size once fitted whole in the frame, before its
+    /// scale: in whole pixels, as the renderer makes it.
+    fn fitted(&self) -> (f64, f64) {
+        let (cw, ch) = self.source;
+        let (fw, fh) = self.frame;
+        let fit = (fw / cw).min(fh / ch);
+        ((cw * fit).round().max(1.0), (ch * fit).round().max(1.0))
+    }
+
+    /// Where the fitted picture's centre sits before any offset, in output
+    /// pixels: centred by whole pixels, as the renderer does.
+    fn base_centre(&self) -> (f64, f64) {
+        let (pw, ph) = self.fitted();
+        let (fw, fh) = self.frame;
+        let base = |frame: f64, fitted: f64| ((frame - fitted) / 2.0).trunc() + fitted / 2.0;
+        (base(fw, pw), base(fh, ph))
+    }
+
+    /// The scale at which the fitted picture just covers the frame.
+    pub fn cover(&self) -> f64 {
+        let (pw, ph) = self.fitted();
+        let (fw, fh) = self.frame;
+        // A hair past each edge, so rounding in the renderer never leaves a
+        // line of the background showing.
+        ((fw + 2.0 * EDGE_MARGIN) / pw).max((fh + 2.0 * EDGE_MARGIN) / ph)
+    }
+
+    /// The deepest zoom the document's largest scale allows; at least 1.
+    pub fn max_zoom(&self) -> f64 {
+        (MOST_SCALE / self.cover()).max(1.0)
+    }
+
+    /// The offsets, in output pixels, that keep a picture of this drawn
+    /// size over the whole frame, on one axis: the lowest and highest.
+    fn room(frame: f64, base: f64, shown: f64) -> (f64, f64) {
+        let low = frame - shown / 2.0 - base + EDGE_MARGIN;
+        let high = shown / 2.0 - base - EDGE_MARGIN;
+        if low > high {
+            let middle = (low + high) / 2.0;
+            (middle, middle)
+        } else {
+            (low, high)
+        }
+    }
+
+    /// The placement that shows `window`, held inside the picture so no
+    /// edge of the frame is left uncovered, and zoom held to
+    /// [`Fit::max_zoom`].
+    pub fn placement(&self, window: Window) -> Placement {
+        let zoom = finite_or(window.zoom, 1.0).clamp(1.0, self.max_zoom());
+        let scale = (self.cover() * zoom).min(MOST_SCALE);
+        let (pw, ph) = self.fitted();
+        let (fw, fh) = self.frame;
+        let (bx, by) = self.base_centre();
+        let along = |frame: f64, base: f64, shown: f64, at: f64| {
+            // The source point `at` sits at the frame's middle.
+            let want = frame / 2.0 - base + (0.5 - finite_or(at, 0.5)) * shown;
+            let (low, high) = Fit::room(frame, base, shown);
+            want.clamp(low, high) / frame
+        };
+        Placement {
+            scale,
+            offset_x: along(fw, bx, pw * scale, window.x),
+            offset_y: along(fh, by, ph * scale, window.y),
+        }
+    }
+
+    /// The window a placement shows, or none when the picture does not
+    /// cover the frame there: a clip that is not in a crop layout.
+    pub fn window_of(&self, scale: f64, offset_x: f64, offset_y: f64) -> Option<Window> {
+        let cover = self.cover();
+        if !(scale.is_finite() && offset_x.is_finite() && offset_y.is_finite()) {
+            return None;
+        }
+        if scale < cover * (1.0 - CLOSE) {
+            return None;
+        }
+        let (pw, ph) = self.fitted();
+        let (fw, fh) = self.frame;
+        let (bx, by) = self.base_centre();
+        let along = |frame: f64, base: f64, shown: f64, offset: f64| {
+            let px = offset * frame;
+            let (low, high) = Fit::room(frame, base, shown);
+            let slack = EDGE_MARGIN * 2.0 + frame * CLOSE;
+            if px < low - slack || px > high + slack {
+                return None;
+            }
+            Some(0.5 - (px - (frame / 2.0 - base)) / shown)
+        };
+        Some(Window {
+            x: along(fw, bx, pw * scale, offset_x)?,
+            y: along(fh, by, ph * scale, offset_y)?,
+            zoom: (scale / cover).max(1.0),
+        })
+    }
+}
+
+fn finite_or(value: f64, or: f64) -> f64 {
+    if value.is_finite() { value } else { or }
+}
+
+// ----- layouts --------------------------------------------------------------
+
+/// One of the vertical layouts.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Layout {
+    /// The picture fills the frame, showing a window of it.
+    Crop(Window),
+    /// The whole picture across the frame over its own blurred copy.
+    FitBlur {
+        /// How soft the copy behind is, 0 to 1.
+        blur: f64,
+        /// A factor over the fitted size, 1 to 8: a little above 1 trims
+        /// the picture's sides.
+        zoom: f64,
+        /// Down from centred as a share of the frame's height, -0.5 to
+        /// 0.5: below zero lifts the picture to leave room for a title.
+        shift_y: f64,
+    },
+    /// The picture as Concat first places it: fitted, centred, its
+    /// background the timeline's.
+    Off,
+}
+
+/// The blur a Fit + blur layout takes when none is given.
+pub const DEFAULT_BLUR: f64 = 0.6;
+
+/// A layout's edit and the clips it left alone.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Applied {
+    /// One batch of commands: one undo step. Empty when no clip took the
+    /// layout, and then not worth applying.
+    pub command: Command,
+    /// The clips left alone, and why.
+    pub skipped: Vec<(ItemId, Skip)>,
+}
+
+impl Applied {
+    /// Whether the edit changes anything.
+    pub fn is_empty(&self) -> bool {
+        matches!(&self.command, Command::Batch { commands } if commands.is_empty())
+    }
+}
+
+/// The numbers a layout owns: their keys are cleared when it is applied.
+const OWNED: [KeyProperty; 6] = [
+    KeyProperty::Scale,
+    KeyProperty::OffsetX,
+    KeyProperty::OffsetY,
+    KeyProperty::Rotation,
+    KeyProperty::StretchX,
+    KeyProperty::StretchY,
+];
+
+/// The edit that gives each of `items` the layout, as one batch, and the
+/// clips that cannot take it. A layout sets the scale and offsets, puts
+/// rotation and stretch back to none (either would bring edges of the
+/// frame into view), clears those numbers' keys, and sets the clip's own
+/// background. Crop, flips, effects and the rest are left alone.
+pub fn layout(model: &Model, items: &[ItemId], layout: &Layout) -> Applied {
+    let mut commands = Vec::new();
+    let mut skipped = Vec::new();
+    let mut seen = Vec::new();
+    for &item in items {
+        if seen.contains(&item) {
+            continue;
+        }
+        seen.push(item);
+        let placement = match layout {
+            Layout::Crop(window) => match fit_of(model, item) {
+                Ok(fit) => fit.placement(*window),
+                Err(skip) => {
+                    skipped.push((item, skip));
+                    continue;
+                }
+            },
+            Layout::FitBlur { zoom, shift_y, .. } => {
+                if let Err(skip) = is_picture(model, item) {
+                    skipped.push((item, skip));
+                    continue;
+                }
+                Placement {
+                    scale: finite_or(*zoom, 1.0).clamp(1.0, MOST_SCALE),
+                    offset_x: 0.0,
+                    offset_y: finite_or(*shift_y, 0.0).clamp(-0.5, 0.5),
+                }
+            }
+            Layout::Off => {
+                if let Err(skip) = is_picture(model, item) {
+                    skipped.push((item, skip));
+                    continue;
+                }
+                Placement {
+                    scale: 1.0,
+                    offset_x: 0.0,
+                    offset_y: 0.0,
+                }
+            }
+        };
+        for property in OWNED {
+            commands.push(Command::ClearClipKeys { item, property });
+        }
+        commands.push(Command::SetClipTransform {
+            item,
+            offset_x: Some(placement.offset_x),
+            offset_y: Some(placement.offset_y),
+            rotation: Some(0.0),
+            scale: Some(placement.scale),
+            stretch_x: Some(1.0),
+            stretch_y: Some(1.0),
+        });
+        let background = match layout {
+            Layout::FitBlur { blur, .. } => Some(Background::Blur {
+                amount: finite_or(*blur, DEFAULT_BLUR).clamp(0.0, 1.0),
+            }),
+            Layout::Crop(_) | Layout::Off => None,
+        };
+        commands.push(Command::UpdateClip {
+            item,
+            patch: ItemPatch {
+                background: Some(background),
+                ..ItemPatch::default()
+            },
+        });
+    }
+    Applied {
+        command: Command::Batch { commands },
+        skipped,
+    }
+}
+
+/// Whether a clip is a picture of a file, its size known or not.
+fn is_picture(model: &Model, item: ItemId) -> Result<(), Skip> {
+    let clip = model.items.get(item).ok_or(Skip::Missing)?;
+    picture_file(model, clip)?;
+    frame_of(model, clip).ok_or(Skip::Missing)?;
+    Ok(())
+}
+
+/// The layout a clip shows, read back from its numbers.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Read {
+    /// Filling the frame, showing this window.
+    Crop(Window),
+    /// The whole picture over its blurred copy.
+    FitBlur {
+        /// How soft the copy is.
+        blur: f64,
+        /// Its scale.
+        zoom: f64,
+        /// Its offset down.
+        shift_y: f64,
+    },
+    /// Fitted and centred, with the timeline's background.
+    Off,
+    /// Placed some other way, by hand.
+    Custom,
+}
+
+/// The value of one of a clip's numbers at a content tick, as the
+/// renderer finds it: its value, or once it has keys, theirs.
+pub fn value_at(clip: &Item, property: KeyProperty, at: Tick) -> f64 {
+    let number = match property {
+        KeyProperty::Scale => &clip.picture.scale,
+        KeyProperty::OffsetX => &clip.picture.offset_x,
+        KeyProperty::OffsetY => &clip.picture.offset_y,
+        KeyProperty::Rotation => &clip.picture.rotation,
+        KeyProperty::StretchX => &clip.picture.stretch_x,
+        KeyProperty::StretchY => &clip.picture.stretch_y,
+        KeyProperty::Opacity => &clip.picture.opacity,
+        KeyProperty::Volume => &clip.sound.volume,
+    };
+    let len = clip.len.get().max(1) as f64;
+    let share = (at - clip.offset).get() as f64 / len;
+    concat_export::flatten::value_at(clip, number, share.clamp(0.0, 1.0))
+}
+
+/// The layout a clip shows at `at`, on its content time.
+pub fn read(model: &Model, item: ItemId, at: Tick) -> Result<Read, Skip> {
+    let clip = model.items.get(item).ok_or(Skip::Missing)?;
+    picture_file(model, clip)?;
+    let number = |property| value_at(clip, property, at);
+    let (scale, offset_x, offset_y) = (
+        number(KeyProperty::Scale),
+        number(KeyProperty::OffsetX),
+        number(KeyProperty::OffsetY),
+    );
+    if let Some(Background::Blur { amount }) = &clip.picture.background {
+        return Ok(Read::FitBlur {
+            blur: *amount,
+            zoom: scale,
+            shift_y: offset_y,
+        });
+    }
+    let plain = (number(KeyProperty::StretchX) - 1.0).abs() < CLOSE
+        && (number(KeyProperty::StretchY) - 1.0).abs() < CLOSE
+        && number(KeyProperty::Rotation).abs() < CLOSE;
+    if plain
+        && let Ok(fit) = fit_of(model, item)
+        && let Some(window) = fit.window_of(scale, offset_x, offset_y)
+    {
+        return Ok(Read::Crop(window));
+    }
+    if plain
+        && (scale - 1.0).abs() < CLOSE
+        && offset_x.abs() < CLOSE
+        && offset_y.abs() < CLOSE
+        && clip.picture.background.is_none()
+    {
+        return Ok(Read::Off);
+    }
+    Ok(Read::Custom)
+}
+
+// ----- pans -----------------------------------------------------------------
+
+/// A pan: be at `window` from `time` on, gliding there over `glide`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Move {
+    /// When the window is reached, on the timeline.
+    pub time: Tick,
+    /// Where it goes.
+    pub window: Window,
+    /// How long the move takes; zero is a cut.
+    pub glide: TickDur,
+}
+
+/// A quick camera move: what a pan takes when told nothing.
+pub const DEFAULT_GLIDE: TickDur = match TickDur::from_millis(400) {
+    Some(glide) => glide,
+    None => panic!("400 ms is a duration"),
+};
+
+/// How a pan arrives: eased in and out, as CSS's `ease-in-out`.
+pub const PAN_EASE: Ease = Ease::Bezier {
+    x1: 0.42,
+    y1: 0.0,
+    x2: 0.58,
+    y2: 1.0,
+};
+
+/// The two keys of a cut: far enough apart that the second does not
+/// replace the first, which a key within [`HAIR`] would.
+const CUT: TickDur = match TickDur::from_millis(2) {
+    Some(cut) => cut,
+    None => panic!("2 ms is a duration"),
+};
+
+/// The numbers a pan keys.
+const PANNED: [KeyProperty; 3] = [
+    KeyProperty::Scale,
+    KeyProperty::OffsetX,
+    KeyProperty::OffsetY,
+];
+
+/// The edit that pans a clip in a crop layout through `moves`, as one
+/// batch of keys on its scale and offsets. Each move holds the window the
+/// clip shows until `glide` before its time, then arrives at its own,
+/// eased. A clip with no keys yet first gets one at its start holding
+/// where it is, since once a number has keys its plain value is not used.
+pub fn pan(model: &Model, item: ItemId, moves: &[Move]) -> Result<Command, String> {
+    let clip = model
+        .items
+        .get(item)
+        .ok_or_else(|| "There is no such clip on a timeline.".to_owned())?;
+    let fit = fit_of(model, item).map_err(|skip| format!("That clip cannot pan: {skip}."))?;
+    let mut draft: Item = Item::clone(clip);
+    let start = clip.start;
+    let end = clip.start + clip.len;
+    let mut moves = moves.to_vec();
+    moves.sort_by_key(|m| m.time);
+    for m in &moves {
+        if m.time < start || m.time > end {
+            return Err(format!(
+                "That time is outside the clip, which runs from {:.2}s to {:.2}s.",
+                start.display_seconds(),
+                end.display_seconds()
+            ));
+        }
+    }
+    let window_at = |draft: &Item, at: Tick| {
+        let number = |property| value_at(draft, property, at);
+        fit.window_of(
+            number(KeyProperty::Scale),
+            number(KeyProperty::OffsetX),
+            number(KeyProperty::OffsetY),
+        )
+    };
+    let not_cropped = || "Pan moves need the clip in the Crop layout: apply Crop first.".to_owned();
+    let mut commands = Vec::new();
+    let mut key = |draft: &mut Item, at: Tick, window: Window, ease: &Ease| {
+        let placement = fit.placement(window);
+        for (property, value) in
+            PANNED
+                .into_iter()
+                .zip([placement.scale, placement.offset_x, placement.offset_y])
+        {
+            put_key(number_mut(draft, property), at, value, ease);
+            commands.push(Command::SetClipKey {
+                item,
+                property,
+                at,
+                value,
+                ease: ease.clone(),
+            });
+        }
+    };
+    let unkeyed = PANNED
+        .iter()
+        .all(|&p| !number_mut(&mut draft, p).is_keyed());
+    if unkeyed && !moves.is_empty() {
+        let here = window_at(&draft, clip.offset).ok_or_else(not_cropped)?;
+        key(&mut draft, clip.offset, here, &Ease::LINEAR);
+    }
+    let mut previous = clip.offset;
+    for m in &moves {
+        let at = clip.offset + (m.time - start);
+        let glide = if m.glide.get() <= 0 { CUT } else { m.glide };
+        let from = (at - glide).max(previous);
+        if (at - from).get() > HAIR.get() {
+            let hold = window_at(&draft, from).ok_or_else(not_cropped)?;
+            key(&mut draft, from, hold, &Ease::LINEAR);
+        }
+        key(&mut draft, at, m.window, &PAN_EASE);
+        previous = at;
+    }
+    Ok(Command::Batch { commands })
+}
+
+/// The edit that puts the window a cropped clip shows at `at`, on its
+/// content time, as keys there - replacing any within a hair - and leaves
+/// the keys around it alone: what dragging the window does once the clip
+/// pans.
+pub fn key_window(
+    model: &Model,
+    item: ItemId,
+    at: Tick,
+    window: Window,
+) -> Result<Command, String> {
+    let fit = fit_of(model, item).map_err(|skip| format!("That clip cannot pan: {skip}."))?;
+    let placement = fit.placement(window);
+    Ok(Command::Batch {
+        commands: PANNED
+            .into_iter()
+            .zip([placement.scale, placement.offset_x, placement.offset_y])
+            .map(|(property, value)| Command::SetClipKey {
+                item,
+                property,
+                at,
+                value,
+                ease: PAN_EASE,
+            })
+            .collect(),
+    })
+}
+
+/// Whether a clip's window has keys: whether it pans.
+pub fn pans(clip: &Item) -> bool {
+    clip.picture.scale.is_keyed()
+        || clip.picture.offset_x.is_keyed()
+        || clip.picture.offset_y.is_keyed()
+}
+
+/// One of a clip's panned numbers, to change.
+fn number_mut(clip: &mut Item, property: KeyProperty) -> &mut concat_doc::model::Animated<f64> {
+    match property {
+        KeyProperty::Scale => &mut clip.picture.scale,
+        KeyProperty::OffsetX => &mut clip.picture.offset_x,
+        _ => &mut clip.picture.offset_y,
+    }
+}
+
+/// A key put on the way `setClipKey` puts one: replacing any within a
+/// hair of it, the rest kept in order.
+fn put_key(number: &mut concat_doc::model::Animated<f64>, at: Tick, value: f64, ease: &Ease) {
+    number
+        .keys
+        .retain(|key| (key.at - at).get().abs() > HAIR.get());
+    let place = number
+        .keys
+        .iter()
+        .position(|key| key.at > at)
+        .unwrap_or(number.keys.len());
+    number.keys.insert(
+        place,
+        Key {
+            at,
+            value,
+            ease: ease.clone(),
+        },
+    );
+}

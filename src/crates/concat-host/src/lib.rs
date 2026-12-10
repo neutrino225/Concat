@@ -53,6 +53,7 @@ pub mod record;
 pub mod reverse;
 mod route;
 pub mod session;
+pub mod shorts;
 pub mod sounds;
 pub mod srt;
 pub mod stabilize;
