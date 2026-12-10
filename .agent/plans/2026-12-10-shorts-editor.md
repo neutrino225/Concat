@@ -1,0 +1,480 @@
+# Turn 16:9 gameplay into YouTube Shorts: vertical layouts, pans and auto-follow
+
+This ExecPlan is a living document. The sections `Progress`, `Surprises & Discoveries`, `Decision Log`, and `Outcomes & Retrospective` must be kept up to date as work proceeds. It is maintained in accordance with `.agent/PLANS.md` at the repository root.
+
+
+## Purpose / Big Picture
+
+The owner of this fork records Warzone gameplay at 16:9 (landscape, for example 1920x1080) and wants to publish YouTube Shorts, which are 9:16 (portrait, 1080x1920). Concat can already make a 1080x1920 project and put a landscape clip in it. But the clip lands letterboxed: a thin strip across the middle with black above and below. Getting a proper vertical cut today means typing scale and position numbers by hand, clip by clip, and keyframing pans as numbers that mean nothing in terms of the original picture.
+
+After this work there are three new options. Someone editing in the Concat window, or an AI agent driving Concat over MCP, can choose any of them for one clip or for every clip on a track at once:
+
+- **Crop** makes the gameplay fill the whole vertical frame, showing a window of the original picture. The window is centred on the crosshair by default, can be moved and zoomed, and can be panned over time ("at 0:12 glide over to the minimap").
+- **Fit + blur** shows the whole 16:9 picture across the middle over a blurred, enlarged copy of itself. The picture can be zoomed a little to trim the HUD (heads-up display: the on-screen health, ammo and minimap overlay) and shifted up to leave room for a title.
+- **Off** puts the clip back the way Concat first places it.
+
+Each choice is one undo step.
+
+The last milestone adds **auto-follow**, which tracks a person through a clip with a model already in the app and writes pans automatically. It is useful for talking or real-life footage, and of little use for gameplay, which rarely shows a person.
+
+To see it working at the end:
+1. Open Concat and make a 1080x1920 project.
+2. Drop in a 16:9 clip and select it.
+3. Open the Video tab's new "Shorts" section and press Crop. The monitor fills with no black bars.
+4. Drag the rectangle drawn over the small source picture to the right edge. The monitor pans right, still with no black edge.
+5. Move the playhead and press "Add pan key here". Playback now glides between the two framings.
+
+An agent does the same with the MCP tools `shorts_layout`, `shorts_pan` and `shorts_window`, and checks the result with `preview_frame`.
+
+
+## Progress
+
+- [x] (2026-12-10) Forked `jub0t/concat` to `neutrino225/Concat` and cloned it to `~/personal_projects/concat`, with `upstream` set to the original. Work happens on branch `feat/shorts-editor`.
+- [x] (2026-12-10) Researched the document model, renderer geometry, API, MCP and editor wiring. Findings are recorded below.
+- [x] (2026-12-10) Design agreed with the owner (approach "ordinary clip edits"; see the Decision Log). The design note is at `docs/superpowers/specs/2026-12-10-shorts-editor-design.md`, kept for history only; this plan does not depend on it.
+- [ ] Prerequisite: `cmake` installed (`brew install cmake`) and a first `cargo build` from `src/` succeeds.
+- [ ] Milestone 1: window maths in `concat-host`, with tests, including agreement with the renderer.
+- [ ] Milestone 2: the Crop, Fit + blur and Off layouts as one edit; reading a layout back.
+- [ ] Milestone 3: pan moves written as eased keyframes.
+- [ ] Milestone 4: API methods `shorts.layout`, `shorts.pan` and `shorts.window`.
+- [ ] Milestone 5: MCP tools `shorts_layout`, `shorts_pan` and `shorts_window`, an end-to-end test, and `docs/MCP.md`.
+- [ ] Milestone 6: the Shorts section in the editor's clip inspector, verified in the running app.
+- [ ] Milestone 7 (prototype, then build or defer): auto-follow a person.
+- [ ] Final: the CI gate is green and the app walkthrough is repeated on the final build.
+
+
+## Surprises & Discoveries
+
+- Observation: The renderer fits a picture *inside* the frame (contain), never covering it, and only then applies the clip's scale. That is why a 16:9 clip in a 9:16 project is letterboxed.
+  Evidence: `src/crates/concat-render/src/plan.rs`, `Geometry::of` (around line 632). The same rule is mirrored for the window in `src/crates/concat/src/studio/stage.rs` around line 80, and in `FrameClip` in `src/crates/concat-doc/src/commands/look.rs` around lines 400-420, which computes `fit = (fw / w).min(fh / h)`.
+- Observation: A clip's crop cannot be keyframed, but its scale and its two offsets can. So pans must move and scale the picture, not change the crop.
+  Evidence: in `Picture` (`src/crates/concat-doc/src/model/item.rs` around line 311), `crop` is `Option<Crop>`, while `scale`, `offset_x` and `offset_y` are `Animated<f64>`.
+- Observation: Once a number has any keyframe, its plain value is ignored for the whole clip. A single pan key would therefore move the framing everywhere, not just from that moment on.
+  Evidence: `src/crates/concat/src/doc_view.rs` lines 541-542 return the keys' value and fall back to the plain value only when there are no keys.
+- Observation: The default easing everywhere is linear, not smooth.
+  Evidence: `Ease::default()` is `Ease::LINEAR` (`src/crates/concat-doc/src/model/animated.rs` around line 104). The API's key ease also defaults to linear (`src/crates/concat-api/src/wire.rs` around lines 302 and 1974).
+- Observation: A clip's speed does not change where its keyframes sit on the timeline. Content time is timeline time shifted by the clip's start and offset. Speed only maps content time to the source file's time.
+  Evidence: `src/crates/concat-doc/src/model/item.rs` lines 36-37 and around line 253 (`MediaCut.time`). Also note that `SetClipSpeed` keeps keys at their share of the clip (`src/crates/concat-doc/src/commands/mod.rs` around line 787), so changing a clip's speed after panning moves the pans with it. That is existing behaviour and is left alone.
+- Observation: A blurred fill behind a picture already exists per clip. "Fit + blur" needs no new rendering.
+  Evidence: `Background::Blur { amount }` in `src/crates/concat-doc/src/model/sequence.rs` around line 113 is documented as "the item's own frame, enlarged to cover and blurred". A clip holds one in `Picture.background`.
+- Observation: `Command::Batch` applies many commands as one undo step, but its commands are built before it runs, so none of them can name an id that an earlier command in the same batch creates.
+  Evidence: `src/crates/concat-doc/src/commands/mod.rs` around lines 367 and 1209, and `Applied` around line 1037. The layouts here create nothing, so `Batch` is enough.
+- Observation: The MCP tool list is close to its size limit.
+  Evidence: the test `the_tool_list_fits_an_agents_context` in `src/crates/concat-mcp/src/schema.rs` (around line 460) allows 190 KB in total and 72 KB per tool.
+- Observation: The owner's Mac has FFmpeg 9 and Rust, but not `cmake`, which the whisper.cpp build needs.
+  Evidence: `which cmake` printed nothing on 2026-12-10.
+
+
+## Decision Log
+
+- Decision: Build the layouts by composing existing edit commands (scale, offsets, keyframes, background), not by adding a new keyframable "source window" property to the document and the renderers.
+  Rationale: This delivers the workflow fastest, needs no change to the project file format or to the CPU and GPU renderers, works on existing projects, and keeps the fork easy to update from upstream. The cost is that a layout is not stored: to change one, you re-apply it. The owner left the choice to us ("pick whichever is best").
+  Date/Author: 2026-12-10, Claude with the owner.
+- Decision: v1 covers Crop (first priority), Fit + blur, Off, pans, the API, MCP and the editor UI. Auto-follow comes last and may slip. Face cam layouts, transcription features (highlights, silence removal, word-by-word captions) and floating insets such as a cropped minimap are out of scope.
+  Rationale: The owner said Crop comes first, that both looks are wanted, that they do not record a face cam yet, and that transcription is for later. They want to use the features themselves as well as through an agent.
+  Date/Author: 2026-12-10, owner.
+- Decision: Describe the framing as a *window* in source terms: centre `x` and `y` as shares (0 to 1) of the picture, and `zoom`. Never ask users or agents for raw offsets.
+  Rationale: People think "show the top-right corner", not "offset_x = -0.41".
+  Date/Author: 2026-12-10, Claude.
+- Decision: Crop and Fit + blur reset stretch to 1 and rotation to 0 and clear their keys. Flips, opacity, crop, stabilize and effects are left alone. With a flip, `x` and `y` are measured on the picture as it is seen (mirrored).
+  Rationale: The renderer multiplies scale by stretch and rotates the picture, and either could bring black edges back. Flipped pictures are dragged by what the user sees.
+  Date/Author: 2026-12-10, Claude.
+- Decision: A pan is a *move*: "be at this window from time T". It writes a key holding the previous framing at T minus the glide, and a key with the new framing at T. The default glide is 0.4 seconds with an ease-in-out curve. A glide of 0 is a cut, written as two keys 1 ms apart, because the model has no "hold" easing. The first pan on a clip also keys the clip's start with its current framing.
+  Rationale: A bare key would move the framing for the whole clip (see Surprises). Both glide and cut are offered so the owner can choose per move.
+  Date/Author: 2026-12-10, Claude.
+- Decision: Nothing records which layout a clip has. It is read back from the clip's values:
+  - a blurred background reads as Fit + blur;
+  - a picture covering the frame with stretch 1 and rotation 0 reads as Crop;
+  - scale 1 with offsets 0 and no background reads as Off;
+  - anything else reads as Custom.
+  Rationale: This follows from the first decision.
+  Date/Author: 2026-12-10, Claude.
+- Decision: The shared logic lives in a new module, `concat_host::shorts`.
+  Rationale: `concat-host` sits below both `concat-api` (agents) and `concat` (the window), so both call the same code. It can also reach `concat-render`, for a test that checks the maths against the renderer, and `concat-vision`, for auto-follow.
+  Date/Author: 2026-12-10, Claude.
+- Decision: If the new MCP tools push the tool-list size test over its limit, raise the limit by the measured overage, rounded up to the next KB, with a comment naming the Shorts tools.
+  Rationale: This is a fork, earlier entries in that test did the same, and three small tools are worth it.
+  Date/Author: 2026-12-10, Claude.
+- Decision: Plans follow `.agent/PLANS.md` (ExecPlans), replacing the earlier checklist plan format.
+  Rationale: The owner asked for this format, tailored to the product.
+  Date/Author: 2026-12-10, owner.
+
+
+## Outcomes & Retrospective
+
+Nothing is implemented yet. This section is filled in at each milestone and at completion.
+
+
+## Context and Orientation
+
+Concat is a desktop video editor written in Rust. The git repository root is `~/personal_projects/concat`, but the Cargo workspace (the set of Rust crates built together) is in `src/`, and every `cargo` command in this plan runs from `src/`. A build needs:
+- FFmpeg 7 or newer with development files (installed on the owner's Mac as FFmpeg 9 via Homebrew);
+- `cmake` and a C++ compiler, because the whisper.cpp speech library is compiled in. `cmake` is missing, so install it with `brew install cmake`;
+- the Rust toolchain pinned in `src/rust-toolchain.toml` (1.95.0), which `rustup` fetches automatically.
+
+The crates this plan touches, and how they relate (each depends on the ones after it):
+
+- `src/crates/concat` is the editor window. Its screens are written in Slint, a UI language whose `.slint` files live under `src/crates/concat/ui/`. Its Rust side is under `src/crates/concat/src/`, where the `Studio` type holds the open project and turns button presses into edits.
+- `src/crates/concat-mcp` is the MCP server. MCP (Model Context Protocol) is how AI agents such as Claude call tools. Started as `concat --mcp`, it turns each tool call into one request to `concat-api`.
+- `src/crates/concat-api` is Concat's JSON API: a `Request` enum of methods named like `area.verb` (`src/crates/concat-api/src/message.rs`), answered by `Api::run` in `src/crates/concat-api/src/lib.rs`. A command-line tool sends it requests: `cargo run -p concat-cli -- api '<json>'`.
+- `src/crates/concat-host` holds sessions (an open project with its undo history), media helpers, previews and background jobs. The new module `concat_host::shorts` goes here.
+- `src/crates/concat-doc` is the project document. A project is a `Model` with media (`Media`, which records each file's pixel `size` when probed), sequences (timelines, each with a `frame` size such as 1080x1920), lanes and items. Every change is a `Command` that is checked before it is kept, and every applied command is one undo step.
+- `src/crates/concat-render` draws frames. `concat-vision` runs ONNX models (ONNX is a portable neural-network file format), including person segmentation.
+
+Terms used in this plan, all from `concat-doc`:
+
+- **Lane:** a track on the timeline.
+- **Item, or clip:** one thing placed on a lane. Its fields (`src/crates/concat-doc/src/model/item.rs` around line 29) are:
+  - `lane`;
+  - `start` (where it begins on the lane);
+  - `len` (its length);
+  - `offset` (where in its own content it begins);
+  - `content` (what it shows: `Content::Media(MediaCut)` for a cut of a file; also titles, shapes, nested sequences and so on);
+  - `picture` (how its picture is placed).
+- **Tick:** the model's unit of time. There are 705,600,000 per second (`TICKS_PER_SECOND` in `src/crates/concat-doc/src/time.rs`). Use `Tick::from_display_seconds` and `display_seconds` to convert.
+- **Content time:** a clip's own clock. Timeline time `t` inside a clip is content time `offset + (t - start)`. Keyframes are stored in content time.
+- **Keyframe, or key:** a value at a moment, which the number moves towards from the previous key along an easing curve (`Ease::Bezier { x1, y1, x2, y2 }`, as CSS timing functions work). An animated number is `Animated<f64> { value, keys }`.
+- **`HAIR`:** 1 ms (`concat_doc::commands::HAIR`). A new key within `HAIR` of an existing one replaces it.
+
+How a picture is placed: the `Picture` struct (`src/crates/concat-doc/src/model/item.rs` around line 311) holds `offset_x`, `offset_y`, `scale`, `rotation`, `stretch_x`, `stretch_y` and `opacity` (all animated), plus `flip_h`, `flip_v`, `crop: Option<Crop>` and `background: Option<Background>`. The renderer uses them in this order (`Geometry::of` in `src/crates/concat-render/src/plan.rs`):
+1. Cut the crop off the source. `Crop { left, top, right, bottom }` are shares of the source's width and height; at least 0.1 of each side must remain.
+2. Fit what remains inside the frame, whole, centred. The fitted size is the cropped size times `min(frameW / croppedW, frameH / croppedH)`.
+3. Multiply that size by `scale` (and by `stretch_x` or `stretch_y` on each axis) about its centre.
+4. Place the centre at `(frameW/2 + offset_x*frameW, frameH/2 + offset_y*frameH)`, so offsets are shares of the frame, positive right and down.
+
+The model clamps offsets to ±3, scale to 0.05-8 and stretch to 0.1-10 (`SetClipTransform` in `src/crates/concat-doc/src/commands/mod.rs` around line 806).
+
+The edit commands this plan composes, all in `src/crates/concat-doc/src/commands/mod.rs`:
+- `SetClipTransform { item, offset_x, offset_y, rotation, scale, stretch_x, stretch_y }` (each part an `Option<f64>`; `None` leaves it alone).
+- `SetClipKey { item, property: KeyProperty, at: Tick, value, ease }`, with `at` in content time.
+- `ClearClipKeys { item, property }`.
+- `UpdateClip { item, patch: ItemPatch }`, where `ItemPatch.background: Option<Option<Background>>`. `Some(None)` means "follow the sequence's background".
+- `Command::Batch { commands }`.
+- `KeyProperty` names the numbers: `Scale`, `OffsetX`, `OffsetY`, `Rotation`, `StretchX`, `StretchY`, `Opacity`, `Volume`.
+
+An existing command, `FrameClip` (`src/crates/concat-doc/src/commands/look.rs` around lines 375-435), already does "fit" and "fill" for one clip and shows how to find a clip's media size, crop and frame. Read it before Milestone 1.
+
+How the API applies an edit: `Api::apply_doc(path, command)` in `src/crates/concat-api/src/lib.rs` (around line 816) applies one document command to the open session as one undo step and returns an `EditorView`, a snapshot of the project for the caller. Wire-level ids are strings, parsed with the `id()` and `item()` helpers in `src/crates/concat-api/src/wire.rs` (around lines 2220 and 2286).
+
+How the window applies an edit: `Studio::apply(Command)` in `src/crates/concat/src/studio/edit.rs` (around line 434) applies one command. `Studio::apply_knob(key, command)` in `src/crates/concat/src/studio/backdrop.rs` (around line 289) folds a stream of edits from one dragged control into one undo step. `Studio::frame_selected` in the same file is a small example of a button that edits the selected clip, and the `Backdrop` Slint global, wired in `src/crates/concat/src/lib.rs` around line 1481 with the `on_lanes!` macro, is the pattern for a panel's callbacks. The clip inspector's Video tab lists its sections in `src/crates/concat/ui/workspace/config-pane.slint` (around line 417: `["Basic", "Enhance", "Adjust", "Animate"]`) and shows one per `if root.showing == "...":` branch (around line 892).
+
+House rules that apply to every file touched:
+- Start new files with the SPDX header lines `// SPDX-License-Identifier: AGPL-3.0-or-later` and `// SPDX-FileCopyrightText: 2026 Jareer Abdullah and Concat contributors`.
+- Give every public item a plain-English doc comment, because `missing_docs` is on and warnings fail the build.
+- Log only through `log::` macros; stdout carries the MCP protocol.
+- Make window text a locale key in `src/crates/concat/locales/en.json`, then run `python3 scripts/locales.py`.
+- Format with rustfmt at width 100.
+- Add no new dependencies.
+- Commit with `git commit -s`, ending the message with `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>`.
+
+
+## Plan of Work
+
+The work goes from the inside out, so that each milestone can be used and tested before the next one exists.
+
+**Milestone 1: the window maths.** Create `src/crates/concat-host/src/shorts.rs` and add `pub mod shorts;` to `src/crates/concat-host/src/lib.rs` in alphabetical order. The module defines a *window*: the part of the source picture the vertical frame shows. Its `x` and `y` give its centre as shares of the (cropped) source, and `zoom` is its size, where 1 is the largest window of the frame's shape that fits inside the source and 2 is half that each way. For a 1920x1080 source in a 1080x1920 frame, zoom 1 is the full height and 31.6% of the width. The module also defines a `Fit`, which holds the cropped source size and the frame size in pixels, and computes the picture's placement from a window without using the crop, so the result can be keyframed. The formulas, with `cw x ch` the cropped source and `Fw x Fh` the frame:
+
+    fit      = min(Fw/cw, Fh/ch)                 // the renderer's contain-fit
+    cover    = max(Fw/(cw*fit), Fh/(ch*fit))     // the scale at which the picture just covers the frame
+    max_zoom = max(8.0 / cover, 1.0)             // scale may not exceed 8
+    zoom     = clamp(zoom, 1, max_zoom)
+    scale    = cover * zoom
+    shown_w  = cw*fit*scale ;  shown_h = ch*fit*scale
+    offset_x = (0.5 - x) * shown_w / Fw
+    offset_y = (0.5 - y) * shown_h / Fh
+    then clamp |offset_x| <= (shown_w - Fw) / (2*Fw) and |offset_y| <= (shown_h - Fh) / (2*Fh)
+
+The last clamp is what keeps black edges out. Because the window is measured in the cropped picture, any crop the clip already has is respected and kept. The inverse, `window_of`, turns a clip's scale and offsets back into a window, or returns nothing if the picture does not cover the frame. `fit_of` reads a clip's media size, crop and its sequence's frame from the `Model`, the way `FrameClip` does. When the clip has no picture, or its media has no probed size, it returns a `Skip` reason instead of an error, so callers can carry on with other clips.
+
+**Milestone 2: layouts.** In the same module, add `Layout` (Crop with a window, FitBlur with blur, zoom and shift_y, or Off) and a function `layout` that takes the model, a list of clip ids and a layout, and returns one `Command::Batch` plus the list of clips it skipped and why. For every clip that can take it, the batch does the following:
+1. Clear the keys on Scale, OffsetX, OffsetY, Rotation, StretchX and StretchY.
+2. Set the transform:
+   - **Crop:** the window's scale and offsets, rotation 0, stretch 1.
+   - **FitBlur:** scale `zoom` clamped to 1-8, offset_x 0, offset_y `shift_y` clamped to ±0.5, rotation 0, stretch 1.
+   - **Off:** scale 1, offsets 0, rotation 0, stretch 1.
+3. Set the background with `UpdateClip`: none (follow the sequence) for Crop and Off, and `Background::Blur { amount: blur clamped to 0-1 }` for FitBlur.
+
+The defaults are blur 0.6, zoom 1 and shift_y 0. Also add `read`, which reports which layout a clip shows at a content time, using the same keyed-value lookup the renderer uses (so a panned clip reads correctly mid-pan). The classification rules are in the Decision Log; a hand-placed picture reads as Custom.
+
+**Milestone 3: pans.** Add `Move` (a timeline time, a window and a glide duration), the constants `DEFAULT_GLIDE` (400 ms) and `PAN_EASE` (`Ease::Bezier { x1: 0.42, y1: 0.0, x2: 0.58, y2: 1.0 }`, the standard ease-in-out), and `pan`, which turns a list of moves on one clip into one `Command::Batch` of `SetClipKey` commands on Scale, OffsetX and OffsetY. Because the tests below do not pin the algorithm down, here it is exactly:
+
+    sort the moves by time
+    if the clip has no keys yet on Scale, OffsetX or OffsetY:
+        key the clip's first content tick (item.offset) with its current window, linear ease
+    for each move, in order:
+        refuse unless item.start <= move.time <= item.start + item.len, with the message
+            "That time is outside the clip, which runs from {start:.2}s to {end:.2}s."
+        t     = item.offset + (move.time - item.start)          // content time
+        glide = HAIR if move.glide is zero, else move.glide
+        from  = the later of (t - glide) and the previous move's t (or item.offset for the first)
+        if from < t: key `from` with the window the clip shows at `from`, linear ease
+        key `t` with the move's window, PAN_EASE
+
+The "window the clip shows at `from`" is computed from the keys written so far in this same call, not from the model, because the earlier keys are not applied yet. Keep a running list of the keys you will write and evaluate it, or apply the moves one at a time to a scratch copy of the model. Either is fine; record which you chose in the Decision Log.
+
+**Milestone 4: the API.** In `src/crates/concat-api/src/message.rs`, add three `Request` variants, each with a doc comment on every field (the API's JSON schema and the MCP tool descriptions are generated from them):
+
+- `shorts.layout` takes `path`, `clipIds` and `layout`. The `layout` is tagged by `kind`, with optional values that default as above: `{"kind":"crop","x":0.5,"y":0.5,"zoom":1}`, `{"kind":"fitBlur","blur":0.6,"zoom":1,"shiftY":0}`, or `{"kind":"off"}`. It replies with a new `Reply::ShortsApplied`, holding the `EditorView` and `skipped: [{clipId, reason}]`. If every clip was skipped, it fails with "None of those clips is a picture that can take a vertical layout."
+- `shorts.pan` takes `path`, `clipId` and `moves: [{time, x, y, zoom?, glide?}]`. Times and glides are in seconds, and times are timeline time. A missing zoom keeps the zoom the clip shows at that time, and a missing glide is 0.4. It replies `Reply::View`.
+- `shorts.window` takes `path`, `clipId` and `time`. It is read-only and replies with a new `Reply::ShortsWindow { layout: "crop"|"fitBlur"|"off"|"custom", x?, y?, zoom?, maxZoom?, blur?, shiftY? }`.
+
+Add each method name to `reply_schema` in `src/crates/concat-api/src/contract.rs`; a test there fails for any method without one. Add the arms to `Api::run` in `src/crates/concat-api/src/lib.rs`, applying through `apply_doc`.
+
+**Milestone 5: MCP.** In `src/crates/concat-mcp/src/tools.rs`, add `shorts_layout` and `shorts_pan` with the `method(..)` builder, and `shorts_window` with `method(..).reading().idempotent()`. Add one sample call per tool to `samples()`; the schema tests use the samples. Keep each description to one or two sentences saying that times are timeline seconds and that x and y are shares of the source picture. Extend `src/crates/concat-mcp/tests/e2e.rs` with an agent-style run that checks the picture is not letterboxed. Add a "Shorts" row and a short recipe to `docs/MCP.md`.
+
+**Milestone 6: the editor.** Add the Slint component `ShortsPanel` and a `Shorts` global in a new file, `src/crates/concat/ui/inspector/shorts-panel.slint`. The panel shows:
+- the source frame at the playhead, about 320 px wide;
+- over it, a rectangle with the frame's shape, sized `1/zoom` of the largest one that fits. Dragging its body moves it, and dragging a corner zooms it;
+- under it, three layout buttons (Crop, Fit + blur, Off) and the buttons Centre, "Add pan key here" and "Apply to all clips on lane";
+- blur, zoom and shift sliders, shown only for Fit + blur.
+
+For a Custom clip, show the buttons with none selected and no rectangle.
+
+Add "Shorts" after "Basic" in the Video tab's sections for non-shape clips, and its `if root.showing == "Shorts":` branch, in `src/crates/concat/ui/workspace/config-pane.slint`. Re-export the global the way `Backdrop` is. Add `src/crates/concat/src/studio/shorts.rs` with these `Studio` methods:
+
+- **`shorts_refresh`** fills the global from the selection and the playhead, using `read`. For the picture, it maps the playhead to content time with `doc_view::content_at`, then to the file's time through the clip's `MediaCut.time`, then calls `concat_host::media::still_at(path, seconds, 320)` and `host::image_of`. It refreshes on selection change and when the playhead settles, using the same trigger the `Backdrop` panel uses.
+- **`shorts_choose`** applies a layout to the selected clips.
+- **`shorts_drag`** and **`shorts_release`** handle dragging. While dragging, `apply_knob` is called with the key `"shorts-window"`, so a drag is one undo step. On a clip without pan keys, the drag applies Crop with the new window. On a clip with keys, it applies `pan` with one move at the playhead and glide `HAIR`, which edits the key there.
+- **`shorts_centre`** moves the window back to the centre.
+- **`shorts_add_pan`** adds a move at the playhead with `DEFAULT_GLIDE`.
+- **`shorts_apply_to_lane`** applies the current layout to every clip on the selected clip's lane.
+- **`shorts_set_blur`** sets the blur, zoom and shift for Fit + blur.
+
+Wire the callbacks in `src/crates/concat/src/lib.rs` next to the `Backdrop` wiring. Put every label in `src/crates/concat/locales/en.json` under keys starting `shorts.`.
+
+**Milestone 7: auto-follow, a prototype first.** Start by checking whether the model finds the subject at all, then build the feature only if the prototype passes.
+
+*Prototype.* Write a throwaway test, marked `#[ignore]`, in `src/crates/concat-host/src/shorts/follow.rs`. Turn `shorts.rs` into `shorts/mod.rs` if needed. The test:
+1. decodes ten frames, one per second, of a talking-head clip and of a gameplay clip, using `concat_media`'s `Decoder::open(path, DecodeOptions::default().starting_at(..).scaled_to(w, h))` with `next_frame()`, as `src/crates/concat-host/src/stabilize.rs` does around lines 176-200;
+2. runs `concat_vision::segment::Segmenter`, using `selfie()` (compiled in, no download) or `person(file)` when the downloaded person model is present (see `Cutouts::downloaded` in `src/crates/concat-host/src/cutout.rs` around line 117);
+3. calls `begin()`, then `mask(&frame)`;
+4. prints each mask's weighted centre.
+
+Keep the feature only if the talking-head centres follow the person within about 0.05 of the eye. Gameplay is expected to find little or nothing, which is acceptable. Record the result in Surprises & Discoveries.
+
+*Build*, if the prototype is kept. Write `follow(model, item, zoom, progress, cancel) -> Result<Vec<Move>, String>`:
+1. Sample the clip's used range at 4 frames per second, decoded at 256 px on the short side.
+2. Take each mask's weighted centre. A frame with no person holds the previous centre; the very first holds the middle.
+3. Move the target only when the centre leaves a dead zone of 0.06 around it, so the camera holds still on small moves.
+4. Smooth with an exponential filter, α = 0.3.
+5. Drop points with Ramer-Douglas-Peucker at a tolerance of 0.02. This line-simplification method removes points that lie within the tolerance of the line between their neighbours.
+6. Make each remaining point a `Move` with a 0.5 s glide.
+7. Map decoded file times back to content time through `MediaCut.time`, which accounts for speed and speed curves.
+
+Expose it as the API method `shorts.follow`. It runs as a background job with progress and done or failed events, shaped like the stabilize job's. Add the MCP tool `shorts_follow`, and a "Follow person" button in the panel.
+
+
+## Concrete Steps
+
+All commands run from `~/personal_projects/concat/src` unless they say otherwise.
+
+Prerequisite, once:
+
+    brew install cmake
+    cargo build -p concat-host
+
+Expect a long first build (several minutes) ending in `Finished`. If it fails on FFmpeg, run `brew install ffmpeg` and retry.
+
+Milestone 1. Write the tests named under Validation into a `#[cfg(test)] mod tests` in `src/crates/concat-host/src/shorts.rs` first, then:
+
+    cargo test -p concat-host shorts
+
+Expect compile errors before the implementation, and afterwards:
+
+    test result: ok. 9 passed; 0 failed
+
+(the count grows as later milestones add tests). Commit:
+
+    git add src/crates/concat-host
+    git commit -s -m "feat(shorts): window maths for vertical layouts"
+
+Milestones 2 and 3 use the same command and commit as `feat(shorts): crop, fit + blur and off layouts as one edit` and `feat(shorts): pan moves as eased keys`.
+
+Milestone 4:
+
+    cargo test -p concat-api
+
+The new tests live in `src/crates/concat-api/tests/shorts.rs`. Build their project around a real 16:9 test video, prepared the same way `src/crates/concat-mcp/tests/e2e.rs` prepares its media.
+
+Then try it by hand. Write a file `$TMPDIR/shorts.jsonl` with one request per line:
+1. `project.create` (location: a fresh temporary folder; video: 1080x1920);
+2. `media.import` of a 16:9 file;
+3. `edit.apply` with `addClip`;
+4. `shorts.layout` with `{"kind":"crop"}` on that clip;
+5. `shorts.window` at time 1.0.
+
+The clip's id comes from the view that the `addClip` line returns, so run the first three lines, read the id, then add lines 4 and 5. Run:
+
+    cargo run -p concat-cli -- api < $TMPDIR/shorts.jsonl
+
+The last line of output should contain `"layout":"crop"`.
+
+Milestone 5:
+
+    cargo test -p concat-mcp
+
+Expect all tests to pass, including `the_tool_list_fits_an_agents_context`. If that test fails, apply the Decision Log rule and record the measured sizes in Surprises & Discoveries.
+
+Milestone 6:
+
+    cargo build --profile quick -p concat
+    python3 scripts/locales.py --check
+    cargo clippy -p concat --lib --profile test -- -D warnings
+    cargo run --profile quick -p concat
+
+Then do the window walkthrough under Validation.
+
+Final gate:
+
+    cargo fmt --check
+    cargo clippy --workspace --exclude concat --all-targets -- -D warnings
+    cargo clippy -p concat --lib --profile test -- -D warnings
+    cargo test --workspace
+    cargo test --workspace --doc
+    python3 ../scripts/locales.py --check
+
+The scripts live at the repository root, so from `src/` they are `../scripts/`. Equivalently, run them from the repository root as `python3 scripts/locales.py --check`.
+
+
+## Validation and Acceptance
+
+**Milestone 1 tests** go in `concat-host`, using `LAND = Fit { source: (1920.0, 1080.0), frame: (1080.0, 1920.0) }`:
+
+- `cover_of_landscape_in_portrait`: `LAND.cover()` is 3.1605 (that is, 1920/607.5) to within 1e-6.
+- `default_window_is_centred`: scale is about 3.1605 and both offsets are 0.
+- `window_clamped_at_edges`: at x = 0 the picture moves right by the full allowance, at x = 1 left by the same amount, and offset_y is 0 at zoom 1.
+- `zoom_clamped`: zoom 100 gives scale 8 and zoom 0.2 gives the cover scale.
+- `round_trip`: `window_of(placement(w))` returns the clamped `w` to within 1e-9, for x and y in {0.2, 0.5, 0.8} and zoom in {1, 1.7}.
+- `tall_source_has_no_room`: a 1080x1920 source in a 1080x1920 frame has cover 1, gives offset_x 0 at x = 0.9, and produces nothing NaN.
+- `not_covering_reads_none`: `window_of(1.0, 0.0, 0.0)` is none.
+- `fit_of_respects_crop`: a 1920x1080 clip cropped 0.25 from the left gives a source of 1440x1080. Build the model with a small helper copied from `src/crates/concat-doc/tests/commands.rs` lines 25-111 (`project()`, `video()`, `exec()`).
+- `agrees_with_renderer`: build a `concat_render::plan::PlannedLayer::picture(..)` with the computed scale and offsets, and check that `Geometry::of(&layer, 1920, 1080, 1080, 1920)` covers the whole 1080x1920 frame at x = 0, x = 1 and the maximum zoom. This is the test that proves "no black edges" against the real drawing code.
+
+**Milestone 2 tests** use a model with two video clips, one title, one sound-only clip, and one video whose media has no size:
+
+- `crop_on_many_is_one_batch`: both videos change, and one undo restores both.
+- `skips_non_pictures`: the title and the sound clip are reported as "not a picture", the sizeless video as "no size", and the rest still apply.
+- `crop_resets_stretch_and_rotation`: a clip with stretch 1.3, rotation 10° and an OffsetX key ends with stretch 1, rotation 0 and no keys, and reads back as Crop.
+- `fit_blur_sets_background`: applying blur 0.6, zoom 1, shift -0.1 reads back as exactly those values.
+- `off_restores_first_placement`: Crop then Off reads back as Off.
+- `hand_placed_reads_custom`: scale 0.5 with offset 0.2 reads as Custom.
+
+**Milestone 3 tests** use a clip on the timeline from 2 s to 12 s with offset 0 and Crop applied:
+
+- `move_holds_before_and_arrives_at_time`: a move at 7 s to x = 0.9 with a 0.4 s glide reads centred at 6.5 s and at x = 0.9 at 7 s.
+- `first_move_adds_start_hold`: a key exists at the clip's first content tick, centred.
+- `zero_glide_cuts`: the two keys are 1 ms apart. The reading is centred at 2 ms before the move and at x = 0.9 at it.
+- `pan_keys_use_smooth_ease`: the arriving key's ease equals `PAN_EASE`.
+- `moves_out_of_order_and_crowded`: moves given as 9 s then 8.8 s, each with 0.4 s glides, are sorted. The 9 s move's hold key sits at 8.8 s, not 8.6 s, and every key time strictly increases.
+- `edges_and_outside`: moves at exactly 2.0 s and 12.0 s are accepted. A move at 12.001 s is refused with a message containing "2.00s to 12.00s".
+
+**Milestone 4 tests** go in `src/crates/concat-api/tests/shorts.rs`:
+
+- `layout_crop_then_window_reads_it`: layout "crop", x 0.5, y 0.5, zoom 1, and `maxZoom` above 2.
+- `layout_reports_skipped`: a title is reported with its id.
+- `pan_then_window_at_time`: after a pan, the window at the move's time has x 0.9.
+- `layout_is_one_undo`: one `edit.undo` restores both clips.
+- The existing contract test, which checks that every method has a reply schema, passes.
+
+**Milestone 5:**
+- The tool schema and sample tests pass, including `every_tool_has_a_schema`, `every_sample_fits_its_schema`, `a_wrong_argument_is_refused` and the size test.
+- The e2e test sets the project to 1080x1920, applies `shorts_layout` crop to its clip, and calls `preview_frame`. The top and bottom 5% of the frame's rows are not all black, which proves the picture is no longer letterboxed.
+
+**Milestone 6 is accepted in the running window.** On a 1080x1920 project holding a 1920x1080 clip, with that clip selected:
+1. Video tab, Shorts section: a small source picture shows the current frame.
+2. Press Crop: the monitor fills from edge to edge, and a rectangle of 9:16 shape sits centred on the small picture.
+3. Drag the rectangle fully right: the monitor shows the right side of the gameplay, still with no black edge.
+4. Undo once: it goes back to centred.
+5. Move the playhead 3 s on and drag the rectangle to the top-right, then press "Add pan key here". Play from the start: the view glides there over about 0.4 s and stays.
+6. Press Fit + blur: the whole picture shows across the middle over a blurred copy. Move the Shift slider up and the picture moves up.
+7. Press Off: back to the letterboxed strip.
+8. Select a second clip on the same lane, press Crop, then "Apply to all clips on lane": both fill the frame, and one undo reverts both.
+
+Take screenshots of steps 2, 3 and 6 when a screenshot tool is available. Otherwise ask the owner to look, and record what they saw in `Artifacts and Notes`.
+
+**Milestone 7:**
+- The prototype's printed centres are recorded.
+- The unit tests pass:
+  - `centre_of` on a synthetic mask with a block on the right gives about 0.8;
+  - `smooth` holds still inside the dead zone and is monotone on a step;
+  - the point reduction keeps both endpoints;
+  - mapping file time to content time is right at speed 2×.
+- On a talking-head clip, `shorts_follow` writes fewer than one key per second, and playback keeps the person framed.
+
+
+## Idempotence and Recovery
+
+Every milestone is additive: new files, new enum variants and new tools. If a milestone has to be redone, `git restore` its files or reset to the previous milestone's commit on `feat/shorts-editor`; nothing outside this branch changes. Applying a layout twice gives the same result as applying it once, because each application clears the keys it owns before writing. Tests and manual checks must create projects in a fresh temporary folder and close them (`project.close`), because Concat locks open project folders with a `concat.lock` file. If a run dies, the lock is released when the process exits; delete the temporary folder. Never open the owner's real projects from a test. The first build downloads prebuilt Skia binaries and compiles whisper.cpp. If it fails partway, re-running `cargo build` resumes.
+
+
+## Artifacts and Notes
+
+Facts gathered during research, kept so the implementer need not re-derive them.
+
+The `FrameClip` fit rule, from `src/crates/concat-doc/src/commands/look.rs`:
+
+    let fit = (fw / w).min(fh / h);
+    let (pw, ph) = (w * fit, h * fit);
+
+The renderer's crop rectangle, from `src/crates/concat-render/src/plan.rs`. At least a tenth of each side remains:
+
+    let cw = ((1.0 - self.left - self.right).max(0.1) * w).max(1.0).min(w - x);
+
+The clip background, from `src/crates/concat-doc/src/model/sequence.rs`:
+
+    /// The item's own frame, enlarged to cover and blurred. `amount` is from 0 to 1.
+    Blur { amount: f64 },
+
+Evidence from the milestones (test output, screenshots, measured MCP schema sizes) is added here as it is produced.
+
+
+## Interfaces and Dependencies
+
+No new dependencies. `concat-host` already depends on `concat-doc`, `concat-render`, `concat-media` and `concat-vision` (with its `infer` feature).
+
+At the end of Milestone 3, `src/crates/concat-host/src/shorts.rs` (or `shorts/mod.rs`) defines:
+
+    pub struct Window { pub x: f64, pub y: f64, pub zoom: f64 }          // Default: 0.5, 0.5, 1.0
+    pub struct Fit { pub source: (f64, f64), pub frame: (f64, f64) }
+    pub struct Placement { pub scale: f64, pub offset_x: f64, pub offset_y: f64 }
+    pub enum Skip { NotPicture, NoSize, Missing }                         // impl Display
+    pub fn fit_of(model: &Model, item: ItemId) -> Result<Fit, Skip>;
+    impl Fit {
+        pub fn cover(&self) -> f64;
+        pub fn max_zoom(&self) -> f64;
+        pub fn placement(&self, window: Window) -> Placement;
+        pub fn window_of(&self, scale: f64, offset_x: f64, offset_y: f64) -> Option<Window>;
+    }
+    pub enum Layout { Crop(Window), FitBlur { blur: f64, zoom: f64, shift_y: f64 }, Off }
+    pub struct Applied { pub command: Command, pub skipped: Vec<(ItemId, Skip)> }
+    pub fn layout(model: &Model, items: &[ItemId], layout: &Layout) -> Applied;
+    pub enum Read { Crop(Window), FitBlur { blur: f64, zoom: f64, shift_y: f64 }, Off, Custom }
+    pub fn read(model: &Model, item: ItemId, at: Tick) -> Result<Read, Skip>;   // `at` is content time
+    pub struct Move { pub time: Tick, pub window: Window, pub glide: TickDur }  // `time` is timeline time
+    pub const DEFAULT_GLIDE: TickDur;   // 400 ms
+    pub const PAN_EASE: Ease;           // Bezier 0.42, 0.0, 0.58, 1.0
+    pub fn pan(model: &Model, item: ItemId, moves: &[Move]) -> Result<Command, String>;
+
+Here `Model`, `ItemId`, `Tick`, `TickDur`, `Ease` and `Command` are the `concat_doc` types of those names.
+
+At the end of Milestone 4, `concat_api::Request` has `ShortsLayout`, `ShortsPan` and `ShortsWindow`, serialised as `shorts.layout`, `shorts.pan` and `shorts.window`, and `concat_api::Reply` has `ShortsApplied(Box<ShortsApplied>)` and `ShortsWindow(ShortsWindowInfo)`, shaped as described in Plan of Work.
+
+At the end of Milestone 5, `concat-mcp` lists the tools `shorts_layout`, `shorts_pan` and `shorts_window`.
+
+At the end of Milestone 6, `src/crates/concat/ui/inspector/shorts-panel.slint` exports `ShortsPanel` and `global Shorts`:
+
+    in property <int> layout;                // 0 Off, 1 Crop, 2 FitBlur, 3 Custom
+    in property <image> source;
+    in property <float> x, y, zoom, max-zoom, blur, zoom-fit, shift, aspect;
+    callback choose(int); callback drag(float, float, float); callback release();
+    callback centre(); callback add-pan(); callback apply-to-lane();
+    callback set-blur(float, float, float);
+
+These are wired to the `Studio` methods `shorts_refresh`, `shorts_choose`, `shorts_drag`, `shorts_release`, `shorts_centre`, `shorts_add_pan`, `shorts_apply_to_lane` and `shorts_set_blur` in `src/crates/concat/src/studio/shorts.rs`.
+
+At the end of Milestone 7, if built, there is also `concat_host::shorts::follow(model: &Model, item: ItemId, zoom: f64, progress: &dyn Fn(f32), cancel: &AtomicBool) -> Result<Vec<Move>, String>`, the API method `shorts.follow` (a job) and the MCP tool `shorts_follow`.
+
+
+---
+
+Revision note (2026-12-10): First version. It replaces a checklist-style plan at `docs/superpowers/plans/2026-12-10-shorts-editor.md` (deleted, never committed) with this ExecPlan, because the owner asked for plans in the `.agent/PLANS.md` format, tailored to Concat. The content is the same design, made self-contained: the research findings moved into Surprises & Discoveries and Context and Orientation, and the decisions into the Decision Log.
