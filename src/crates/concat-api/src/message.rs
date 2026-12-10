@@ -414,6 +414,37 @@ pub enum Request {
         /// The moves, in any order.
         moves: Vec<ShortsMove>,
     },
+    /// Makes a Short: the stretch `from` to `to` of a timeline copied
+    /// into a new portrait timeline of its own (1080x1920 unless a size is
+    /// given), its picture clips laid out (a centred crop unless a layout
+    /// is given), shown in a tab of its own. The edit's own clips are not
+    /// touched. Two undo steps: the copy, then the layout. The answer's
+    /// `createdId` is the new timeline, which `export.run` takes as
+    /// `timeline` to render just the Short.
+    #[serde(rename = "shorts.create")]
+    ShortsCreate {
+        /// The project folder.
+        path: String,
+        /// The timeline cut from; the one showing when absent.
+        #[serde(default)]
+        timeline_id: Option<String>,
+        /// Where the Short starts, in seconds on that timeline.
+        from: f64,
+        /// Where it ends, in seconds on that timeline.
+        to: f64,
+        /// Its width in pixels; 1080 when absent.
+        #[serde(default)]
+        width: Option<u32>,
+        /// Its height in pixels; 1920 when absent.
+        #[serde(default)]
+        height: Option<u32>,
+        /// Its tab's name; the next "Short N" when absent.
+        #[serde(default)]
+        name: Option<String>,
+        /// The layout its picture clips take; a centred crop when absent.
+        #[serde(default)]
+        layout: Option<ShortsLayoutSpec>,
+    },
     /// The vertical layout a clip shows at a time, and its window when
     /// cropped.
     #[serde(rename = "shorts.window")]

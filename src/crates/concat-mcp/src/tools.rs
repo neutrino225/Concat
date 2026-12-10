@@ -472,6 +472,13 @@ pub fn catalogue() -> Vec<Tool> {
             Summary,
         ),
         method(
+            "shorts_create",
+            "Make a Short",
+            "Copies the stretch `from` to `to` (seconds) of a timeline (`timelineId`, else the one showing) into a new vertical timeline of its own, 1080x1920 unless `width`/`height` say otherwise, named `name` or the next \"Short N\", and lays its picture clips out (`layout` as for `shorts_layout`; a centred crop when unsaid). The edit itself is not touched. Returns the new timeline as `createdId`: pan its clips with `shorts_pan`, then render just the Short with `export_start` and `timeline` set to it. Two undo steps: the copy, then the layout.",
+            "shorts.create",
+            Summary,
+        ),
+        method(
             "shorts_window",
             "Read a vertical layout",
             "The layout a clip shows at `time` (timeline seconds): crop, fitBlur, off or custom, with the crop window's `x`, `y`, `zoom` and `maxZoom`.",
@@ -1163,6 +1170,10 @@ mod tests {
             (
                 "shorts_pan",
                 json!({ "path": "/tmp/Cut", "clipId": "c1", "moves": [{ "time": 3.0, "x": 0.9, "y": 0.2, "glide": 0.4 }] }),
+            ),
+            (
+                "shorts_create",
+                json!({ "path": "/tmp/Cut", "from": 12.0, "to": 40.0, "layout": { "kind": "crop", "x": 0.6 } }),
             ),
             (
                 "shorts_window",

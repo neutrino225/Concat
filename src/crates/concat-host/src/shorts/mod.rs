@@ -14,9 +14,14 @@
 //!
 //! Nothing is stored about a layout: it is read back from the clip's
 //! numbers ([`read`]).
+//!
+//! A Short is also a timeline of its own: [`create`] copies a stretch of
+//! the edit into a new portrait timeline, which then exports alone.
 
 use concat_doc::commands::{Command, HAIR, ItemPatch, KeyProperty};
-use concat_doc::model::{Background, Content, Ease, Item, ItemId, MediaKind, Model, Take};
+use concat_doc::model::{
+    Background, Content, Ease, Frame, Item, ItemId, MediaKind, Model, SequenceId, Take,
+};
 use concat_doc::{Tick, TickDur};
 
 #[cfg(test)]
@@ -761,4 +766,84 @@ pub fn pans(clip: &Item) -> bool {
     clip.picture.scale.is_keyed()
         || clip.picture.offset_x.is_keyed()
         || clip.picture.offset_y.is_keyed()
+}
+
+/// A Short's size when none is asked for: 1080 by 1920, what YouTube
+/// Shorts, Reels and TikTok take.
+pub const SHORT_SIZE: (u32, u32) = (1080, 1920);
+
+/// The frame of a Short cut from a timeline in `source`: `size`, or
+/// [`SHORT_SIZE`], at the source's rate, colour and canvas.
+pub fn short_frame(source: &Frame, size: Option<(u32, u32)>) -> Result<Frame, String> {
+    let (width, height) = size.unwrap_or(SHORT_SIZE);
+    let (Some(width), Some(height)) = (
+        std::num::NonZeroU32::new(width),
+        std::num::NonZeroU32::new(height),
+    ) else {
+        return Err("A Short's frame has a width and a height.".into());
+    };
+    let mut frame = source.clone();
+    frame.width = width;
+    frame.height = height;
+    Ok(frame)
+}
+
+/// "Short N", N one past the highest the project's timelines use.
+pub fn next_name(model: &Model) -> String {
+    let highest = model
+        .sequences
+        .iter()
+        .filter_map(|(_, s)| s.name.strip_prefix("Short ")?.trim().parse::<u64>().ok())
+        .max()
+        .unwrap_or(0);
+    format!("Short {}", highest.saturating_add(1))
+}
+
+/// The edit that makes a Short: the stretch `from` to `to` of `sequence`
+/// copied into a new timeline in `frame`, named `name` or the next
+/// "Short N", shown in a tab of its own. Its clips keep the edit's
+/// placement until a layout is given to [`pictures_of`] them; they are
+/// new ids, so that is an edit of its own.
+pub fn create(
+    model: &Model,
+    sequence: SequenceId,
+    from: Tick,
+    to: Tick,
+    frame: Frame,
+    name: Option<&str>,
+) -> Command {
+    let name = name
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map_or_else(|| next_name(model), str::to_owned);
+    Command::DuplicateTimeline {
+        sequence,
+        span: Some((from, to)),
+        frame: Some(frame),
+        name: Some(name),
+    }
+}
+
+/// The clips on `sequence` that show a file's picture: the ones a
+/// vertical layout is for. Sounds, titles and the rest are left out.
+pub fn pictures_of(model: &Model, sequence: SequenceId) -> Vec<ItemId> {
+    model
+        .lanes
+        .index()
+        .of(sequence)
+        .flat_map(|(lane, _)| {
+            model
+                .items
+                .index()
+                .on_lane(lane)
+                .map(|(item, _, _)| item)
+                .collect::<Vec<_>>()
+        })
+        .filter(|item| {
+            model
+                .items
+                .get(*item)
+                .is_some_and(|clip| picture_file(model, clip).is_ok())
+        })
+        .collect()
 }

@@ -739,3 +739,63 @@ fn deepest_zoom_reaches_the_edges_within_the_documents_offsets() {
         assert!(((back.x - x).abs() - half).abs() <= 1e-3, "{back:?} for {x}");
     }
 }
+
+/// A landscape project: one 16:9 timeline.
+fn landscape() -> Hist {
+    let mut h = History::new(Document::new(), Budget::default());
+    exec(&mut h, Command::AddTimeline);
+    h.clear();
+    h
+}
+
+#[test]
+fn a_short_is_a_portrait_timeline_of_the_stretch_it_was_cut_from() {
+    let mut h = landscape();
+    let edit = m(&h).view.showing.unwrap();
+    let game = gameplay(&mut h, 0.0);
+    let title: ItemId = created(&exec(
+        &mut h,
+        Command::AddTextClip {
+            start: secs(1.0),
+            len: Some(len(2.0)),
+            lane: None,
+            above: true,
+            offset_y: None,
+            title: None,
+        },
+    ));
+    let source = m(&h).sequences.get(edit).unwrap().frame.clone();
+    let frame = short_frame(&source, None).unwrap();
+    assert_eq!((frame.width.get(), frame.height.get()), SHORT_SIZE);
+    assert_eq!(frame.rate, source.rate);
+    let command = create(m(&h), edit, secs(10.0), secs(25.0), frame, None);
+    let short: SequenceId = created(&exec(&mut h, command));
+    let s = m(&h).sequences.get(short).unwrap();
+    assert_eq!(s.name, "Short 1");
+    assert_eq!(m(&h).view.showing, Some(short));
+    assert_eq!(m(&h).end_of(short), secs(15.0));
+    assert_eq!(next_name(m(&h)), "Short 2");
+
+    // The title was before the stretch, so only the gameplay is a picture
+    // to lay out; and laying it out does not touch the edit's own clip.
+    let pictures = pictures_of(m(&h), short);
+    assert_eq!(pictures.len(), 1);
+    assert_ne!(pictures[0], game);
+    let applied = layout(m(&h), &pictures, &Layout::Crop(Window::default()));
+    assert!(applied.skipped.is_empty());
+    let command = applied.command;
+    exec(&mut h, command);
+    let laid = clip(&h, pictures[0]);
+    assert!(laid.picture.scale.value > 1.0, "the crop fills the frame");
+    assert!(close(clip(&h, game).picture.scale.value, 1.0, 1e-12));
+    assert_eq!(laid.offset, secs(10.0), "it shows from ten seconds in");
+    let _ = title;
+}
+
+#[test]
+fn a_short_needs_a_frame() {
+    let h = landscape();
+    let edit = m(&h).view.showing.unwrap();
+    let source = m(&h).sequences.get(edit).unwrap().frame.clone();
+    assert!(short_frame(&source, Some((0, 1920))).is_err());
+}

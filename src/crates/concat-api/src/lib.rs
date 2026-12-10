@@ -521,6 +521,23 @@ impl Api {
                 clip_id,
                 moves,
             } => view(self.shorts_pan(&path, &clip_id, &moves)?),
+            Request::ShortsCreate {
+                path,
+                timeline_id,
+                from,
+                to,
+                width,
+                height,
+                name,
+                layout,
+            } => Ok(Reply::ShortsApplied(Box::new(self.shorts_create(
+                &path,
+                timeline_id.as_deref(),
+                (from, to),
+                (width, height),
+                name.as_deref(),
+                layout,
+            )?))),
             Request::ShortsWindow {
                 path,
                 clip_id,
@@ -1138,6 +1155,92 @@ impl Api {
         }
         let view = self.apply_doc(path, applied.command)?;
         Ok(ShortsApplied { view, skipped })
+    }
+
+    /// [`Request::ShortsCreate`]: a stretch of a timeline as a Short of
+    /// its own, laid out; the view's `created_id` is the new timeline.
+    pub fn shorts_create(
+        &mut self,
+        path: &str,
+        timeline: Option<&str>,
+        (from, to): (f64, f64),
+        (width, height): (Option<u32>, Option<u32>),
+        name: Option<&str>,
+        layout: Option<ShortsLayoutSpec>,
+    ) -> Result<ShortsApplied, ApiError> {
+        use concat_host::shorts;
+        if !(from.is_finite() && to.is_finite()) || from < 0.0 || to <= from {
+            return Err(ApiError::invalid(
+                "A Short runs from a time to a later one, both from zero on.",
+            ));
+        }
+        let (Some(start), Some(end)) = (
+            concat_doc::Tick::from_display_seconds(from),
+            concat_doc::Tick::from_display_seconds(to),
+        ) else {
+            return Err(ApiError::invalid("Those times are out of reach."));
+        };
+        let size = match (width, height) {
+            (None, None) => None,
+            (w, h) => {
+                let (w, h) = (
+                    w.unwrap_or(shorts::SHORT_SIZE.0),
+                    h.unwrap_or(shorts::SHORT_SIZE.1),
+                );
+                Some(checked_size(w, h)?)
+            }
+        };
+        let document = self.session(path)?.document();
+        let model = document.tables();
+        let sequence = match timeline {
+            Some(text) => text
+                .parse::<dm::SequenceId>()
+                .ok()
+                .filter(|id| model.sequences.contains(*id))
+                .ok_or_else(|| ApiError::invalid(format!("no timeline {text}")))?,
+            None => model
+                .view
+                .showing
+                .ok_or_else(|| ApiError::invalid("no timeline is showing"))?,
+        };
+        if start >= model.end_of(sequence) {
+            return Err(ApiError::new(
+                ErrorCode::Refused,
+                "Nothing on the timeline in that stretch.",
+            ));
+        }
+        let source = model
+            .sequences
+            .get(sequence)
+            .map(|s| s.frame.clone())
+            .ok_or_else(|| ApiError::invalid("no such timeline"))?;
+        let frame = shorts::short_frame(&source, size).map_err(ApiError::invalid)?;
+        let command = shorts::create(model, sequence, start, end, frame, name);
+        let made = self.apply_doc(path, command)?;
+        let short_id = made
+            .created_id
+            .clone()
+            .ok_or_else(|| ApiError::failed("the Short was not made"))?;
+        let short = short_id
+            .parse::<dm::SequenceId>()
+            .map_err(|_| ApiError::failed("the Short's id did not read back"))?;
+        let document = self.session(path)?.document();
+        let pictures = shorts::pictures_of(document.tables(), short);
+        let layout = layout.unwrap_or(ShortsLayoutSpec::Crop {
+            x: None,
+            y: None,
+            zoom: None,
+        });
+        if pictures.is_empty() || layout == ShortsLayoutSpec::Off {
+            return Ok(ShortsApplied {
+                view: made,
+                skipped: Vec::new(),
+            });
+        }
+        let ids: Vec<String> = pictures.iter().map(ToString::to_string).collect();
+        let mut laid = self.shorts_layout(path, &ids, layout)?;
+        laid.view.created_id = Some(short_id);
+        Ok(laid)
     }
 
     /// [`Request::ShortsPan`]: the moves as keys, one undo step.
@@ -3229,6 +3332,70 @@ mod tests {
     }
 
     #[test]
+    fn a_short_is_made_from_a_stretch_and_laid_out_apart_from_the_edit() {
+        let (mut api, scratch, _) = api();
+        let (path, [a, _, _]) = portrait_with_gameplay(&mut api, &scratch);
+        let made = match ok(api.dispatch(Request::ShortsCreate {
+            path: path.clone(),
+            timeline_id: None,
+            from: 2.0,
+            to: 12.0,
+            width: None,
+            height: None,
+            name: None,
+            layout: None,
+        })) {
+            Reply::ShortsApplied(applied) => applied,
+            _ => panic!("not applied"),
+        };
+        assert!(made.skipped.is_empty(), "{:?}", made.skipped);
+        let short_id = made.view.created_id.clone().expect("the new timeline");
+        let short: dm::SequenceId = short_id.parse().expect("a timeline id");
+        let document = api.session(&path).expect("open").document();
+        let s = document.sequences.get(short).expect("made");
+        assert_eq!(s.name, "Short 1");
+        assert_eq!((s.frame.width.get(), s.frame.height.get()), (1080, 1920));
+        assert_eq!(document.view.showing, Some(short));
+        assert!(
+            (document.end_of(short).display_seconds() - 10.0).abs() < 1e-6,
+            "ten seconds long"
+        );
+        let pictures = concat_host::shorts::pictures_of(document.tables(), short);
+        assert_eq!(pictures.len(), 2, "both gameplay clips cross the stretch");
+        for picture in pictures {
+            let info = window(&mut api, &path, &picture.to_string(), None);
+            assert_eq!(info.layout, "crop");
+        }
+        assert_eq!(
+            window(&mut api, &path, &a, None).layout,
+            "off",
+            "the edit's own clip is not touched"
+        );
+        let past = err(api.dispatch(Request::ShortsCreate {
+            path: path.clone(),
+            timeline_id: None,
+            from: 500.0,
+            to: 510.0,
+            width: None,
+            height: None,
+            name: None,
+            layout: None,
+        }));
+        assert_eq!(past.code, ErrorCode::Refused);
+        let unknown = err(api.dispatch(Request::ShortsCreate {
+            path,
+            timeline_id: Some("nope".into()),
+            from: 0.0,
+            to: 1.0,
+            width: None,
+            height: None,
+            name: None,
+            layout: None,
+        }));
+        assert_eq!(unknown.code, ErrorCode::Invalid);
+    }
+
+    #[test]
     fn layout_crop_then_window_reads_it() {
         let (mut api, scratch, _) = api();
         let (path, [a, _, _]) = portrait_with_gameplay(&mut api, &scratch);
@@ -3378,6 +3545,25 @@ mod tests {
         }))
         .expect("reads");
         assert!(matches!(pan, Request::ShortsPan { .. }));
+        let create: Request = serde_json::from_value(json!({
+            "method": "shorts.create",
+            "path": "/p",
+            "timelineId": "t",
+            "from": 12.0,
+            "to": 40.0,
+            "layout": { "kind": "crop", "x": 0.6 },
+        }))
+        .expect("reads");
+        assert!(matches!(
+            create,
+            Request::ShortsCreate {
+                from: 12.0,
+                to: 40.0,
+                timeline_id: Some(_),
+                layout: Some(ShortsLayoutSpec::Crop { .. }),
+                ..
+            }
+        ));
     }
 
     #[test]

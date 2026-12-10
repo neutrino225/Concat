@@ -62,12 +62,14 @@ Tools are named for what they do, and their argument schemas are generated from 
 | Titles and captions | `title_add`, `shapes_list` (the Stickers cards and the style each places), `title_style_words` (some words in another colour, weight, size...), `title_clear_word_styles`, `captions_add` (on a caption lane of their own; restyle them all with `edit_apply` and `setCaptionLook`) |
 | Keyframes and effects | `keyframe_set`, `keyframe_clear`, `effects_list`, `effect_layer_add`, `effect_key_set` |
 | Anything else | `edit_apply` (any edit command, or a batch of them as one undo step), `edit_undo`, `edit_redo` |
-| Vertical Shorts | `shorts_layout` (`crop` a landscape clip to fill a 9:16 frame, `fitBlur` over its blurred copy, or `off`; many clips as one undo), `shorts_pan` (glide or cut the crop window across the picture), `shorts_window` (read a clip's layout and window back) |
+| Vertical Shorts | `shorts_create` (a stretch of the edit as a 9:16 timeline of its own, laid out), `shorts_layout` (`crop` a landscape clip to fill a 9:16 frame, `fitBlur` over its blurred copy, or `off`; many clips as one undo), `shorts_pan` (glide or cut the crop window across the picture), `shorts_window` (read a clip's layout and window back) |
 | Templates | `template_list`, `template_instantiate` |
-| Export | `export_start`, `export_status`, `export_wait` (with progress), `export_cancel` |
+| Export | `export_start` (the timeline showing, or `timeline` and `from`/`to` for one timeline or a stretch), `export_status`, `export_wait` (with progress), `export_cancel` |
 | Looking | `preview_frame` (the composited frame as an image), `project_cover` (the project's cover as a PNG), `clips_bounds` (where each title and shape is drawn) |
 
 To cut a YouTube Short or a Reel from landscape footage: `project_set_video` to 1080x1920, `shorts_layout` with `{"kind": "crop"}` on every gameplay clip (centred, the crosshair), `shorts_pan` where the action moves (`x`, `y` are the window's centre as shares of the picture as cropped, so `x: 0.8` is near its right edge; a window past the edge is held at it), then `preview_frame` to look.
+
+To cut several Shorts from one landscape edit and keep the edit as it is: `shorts_create` with `from` and `to` for each highlight (it answers with the new timeline's id as `createdId`, its clips already cropped), `shorts_pan` on that timeline's clips where needed, then `export_start` with `timeline` set to it. Only that Short is rendered, in its own 9:16 frame. `export_start` with just `from` and `to` renders a stretch of whatever timeline it names, as it is.
 
 Edits stay in memory until `project_save`, as in the window. Times are seconds; a keyframe's position is a fraction of its clip (0 to 1); sizes and offsets are fractions of the frame.
 

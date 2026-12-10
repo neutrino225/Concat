@@ -450,6 +450,76 @@ fn an_agent_crops_landscape_footage_into_a_short() {
     agent.end();
 }
 
+/// The owner's flow: a landscape edit, a stretch of it made a Short of its
+/// own, and just that Short exported, upright, without the rest.
+#[test]
+fn an_agent_makes_a_short_and_exports_only_it() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let home = scratch.path();
+    let mut agent = Agent::spawn(home, "headless", &[]);
+    agent.ask(
+        "initialize",
+        json!({
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": { "name": "e2e", "version": "1" },
+        }),
+    );
+    agent.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+
+    let picture = home.join("gameplay.png");
+    write_landscape(&picture, 320, 180);
+    agent.tool(
+        "project_create",
+        json!({
+            "location": home.to_string_lossy(),
+            "name": "Match",
+            "video": { "width": 320, "height": 180, "rateNum": 30, "rateDen": 1 },
+        }),
+    );
+    let path = home.join("Match").to_string_lossy().into_owned();
+    let imported = agent.tool(
+        "media_import",
+        json!({ "path": path, "file": picture.to_string_lossy() }),
+    );
+    let media = imported["structuredContent"]["createdId"].clone();
+    agent.tool(
+        "edit_apply",
+        json!({ "path": path, "command": { "op": "addClipAtFirstFree", "mediaId": media, "start": 0.0 } }),
+    );
+
+    let made = agent.tool(
+        "shorts_create",
+        json!({ "path": path, "from": 1.0, "to": 3.0, "width": 180, "height": 320 }),
+    );
+    let short = made["structuredContent"]["createdId"].clone();
+    assert!(short.is_string(), "{made}");
+
+    let output = home.join("short.mp4").to_string_lossy().into_owned();
+    let started = agent.tool(
+        "export_start",
+        json!({ "path": path, "output": output, "preset": "ultrafast", "timeline": short }),
+    );
+    let job = started["structuredContent"]["job"].clone();
+    let waited = agent.tool(
+        "export_wait",
+        json!({ "job": job, "timeoutSeconds": 120 }),
+    );
+    let status = &waited["structuredContent"];
+    assert_ne!(status["state"], "running", "{waited}");
+    // As for the headless export above: a runner with no encoder fails the
+    // render, which is not what this pins.
+    if status["state"] == "done" {
+        assert!(Path::new(&output).exists());
+        assert_eq!(
+            (status["width"].as_u64(), status["height"].as_u64()),
+            (Some(180), Some(320)),
+            "the Short's own upright frame: {status}"
+        );
+    }
+    agent.end();
+}
+
 /// Standard base64, as the server sends a picture.
 fn base64_decode(text: &str) -> Vec<u8> {
     fn value(c: u8) -> Option<u32> {
