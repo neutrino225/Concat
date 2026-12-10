@@ -62,6 +62,11 @@ pub struct Order {
     pub rate_num: i64,
     /// The export's rate.
     pub rate_den: i64,
+    /// Where the stretch exported began on its timeline, in seconds: see
+    /// [`Scope::origin`](crate::export::Scope::origin). Zero for a whole
+    /// timeline, and for an order from before there were ranges.
+    #[serde(default)]
+    pub effect_time_offset: f64,
     /// What the window's encoder probe found: each encoder, and whether it
     /// opened. The worker opens none the probe found does not.
     #[serde(default)]
@@ -137,6 +142,7 @@ impl Order {
             height,
             rate_num,
             rate_den,
+            effect_time_offset: 0.0,
             encoders: concat_media::encode::known_encoders(),
             packages: concat_effects::Catalogue::builtin()
                 .packages()
@@ -267,6 +273,7 @@ fn render(
     request.height = order.height;
     request.rate_num = order.rate_num;
     request.rate_den = order.rate_den;
+    request.effect_time_offset = order.effect_time_offset;
     crate::export::run_on(&request, None, cancel, progress)
 }
 

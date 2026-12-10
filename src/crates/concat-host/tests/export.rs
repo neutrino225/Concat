@@ -897,6 +897,68 @@ fn an_export_draws_on_a_lent_compositor() {
     exported.expect_no_sound();
 }
 
+/// A Short exported on its own: a stretch of a timeline that is not the
+/// one showing renders just that stretch, from its first frame, each frame
+/// the picture it was at that moment of the timeline.
+#[test]
+fn a_range_of_another_timeline_exports_alone() {
+    let scratch = Scratch::new("scoped");
+    let source = scratch.path().join("clock.mp4");
+    picture(&source, FrameRate::THIRTY, 4, VideoCodec::H264);
+    let mut studio = Studio::new(scratch.path(), "Scoped", video(WIDTH, HEIGHT, 30, 1));
+    let media = studio.import(&source);
+    studio.apply(Command::AddClipAtFirstFree {
+        media,
+        start: at(0.0),
+    });
+    let edit = studio.session.document().view.showing;
+    // A second, empty timeline is the one showing now.
+    studio.apply(Command::AddTimeline);
+    assert_ne!(studio.session.document().view.showing, edit);
+    let scope = export::Scope {
+        timeline: edit,
+        range: Some((1.5, 3.5)),
+    };
+    let document = export::scoped(&studio.session.document(), &scope)
+        .unwrap_or_else(|error| panic!("refused: {error}"));
+    let spec = ExportSpec {
+        output: scratch
+            .path()
+            .join("short.mp4")
+            .to_string_lossy()
+            .into_owned(),
+        crf: 18,
+        preset: "ultrafast".to_owned(),
+        codec: VideoCodec::H264,
+        ten_bit: false,
+        rate_mode: RateMode::Vbr,
+        bitrate_kbps: 0,
+        color_range: concat_media::ColorRange::Limited,
+        hdr: false,
+    };
+    let mut request = export::request_for(&document, scratch.path(), &spec, Vec::new());
+    request.effect_time_offset = scope.origin();
+    let written = export::run_on(&request, None, &AtomicBool::new(false), |_| {})
+        .unwrap_or_else(|error| panic!("the export failed: {error}"));
+    let exported = Exported::read("short", Path::new(&written), (30, 1));
+    exported.expect_length(2.0);
+    exported.expect_second(0.25, 1);
+    exported.expect_second(1.0, 2);
+    exported.expect_second(1.75, 3);
+    // The project is as it was: one clip on its edit, the empty timeline
+    // still showing.
+    let after = studio.session.document();
+    assert_eq!(after.sequences.len(), 2);
+    assert_eq!(after.items.len(), 1);
+
+    // And a range in which nothing is, is refused.
+    let empty = export::Scope {
+        timeline: edit,
+        range: Some((5.0, 6.0)),
+    };
+    assert!(export::scoped(&studio.session.document(), &empty).is_err());
+}
+
 /// A crop and the flips reach the exported picture, in source terms: the
 /// crop names the source's own edges, the flips mirror what the crop kept,
 /// and a cropped picture is fitted into the frame and centred, bars

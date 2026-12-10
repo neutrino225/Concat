@@ -899,14 +899,40 @@ impl Api {
     pub fn export(&mut self, path: &str, spec: &ExportSpec) -> Result<Started, ApiError> {
         self.writable(&spec.output)?;
         let session = self.session(path)?;
-        let document = session.document();
-        if document.showing_end().display_seconds() <= 0.0 {
+        let whole = session.document();
+        let timeline = match spec.timeline.as_deref() {
+            Some(text) => Some(
+                text.parse::<dm::SequenceId>()
+                    .map_err(|_| ApiError::invalid(format!("{text:?} is not a timeline id")))?,
+            ),
+            None => None,
+        };
+        let range = match (spec.from, spec.to) {
+            (None, None) => None,
+            (from, to) => {
+                let showing = timeline.or(whole.view.showing);
+                let end = showing.map_or(0.0, |s| whole.end_of(s).display_seconds());
+                Some((from.unwrap_or(0.0), to.unwrap_or(end)))
+            }
+        };
+        let scope = export::Scope { timeline, range };
+        if whole
+            .view
+            .showing
+            .is_none_or(|s| whole.end_of(timeline.unwrap_or(s)).display_seconds() <= 0.0)
+        {
             return Err(ApiError::new(
                 ErrorCode::Refused,
                 "There is nothing on the timeline to export",
             ));
         }
-        let frame = session.frame();
+        let document = export::scoped(&whole, &scope)
+            .map_err(|message| ApiError::new(ErrorCode::Refused, message))?;
+        let frame = document
+            .view
+            .showing
+            .and_then(|s| document.sequences.get(s))
+            .map_or_else(|| session.frame(), |s| s.frame.clone());
         let (width, height) = checked_size(
             spec.width.unwrap_or(frame.width.get()),
             spec.height.unwrap_or(frame.height.get()),
@@ -970,18 +996,24 @@ impl Api {
         // exports are: a crash there is an `export.failed` for the caller,
         // not this process gone (#762). The worker paints the titles.
         let render = match concat_host::export_apart::program() {
-            Some(_) => Render::Apart(Box::new(concat_host::export_apart::Order::new(
-                &document,
-                project_dir.clone(),
-                &host_spec,
-                width,
-                height,
-                rate_num,
-                rate_den,
-            ))),
+            Some(_) => {
+                let mut order = concat_host::export_apart::Order::new(
+                    &document,
+                    project_dir.clone(),
+                    &host_spec,
+                    width,
+                    height,
+                    rate_num,
+                    rate_den,
+                );
+                order.effect_time_offset = scope.origin();
+                Render::Apart(Box::new(order))
+            }
             None => {
-                let titles = self.title_clips(session, width, height);
-                let mut request = export::request(session, &host_spec, titles);
+                let titles = self.title_clips(&document, width, height);
+                let mut request =
+                    export::request_for(&document, &project_dir, &host_spec, titles);
+                request.effect_time_offset = scope.origin();
                 request.width = width;
                 request.height = height;
                 request.rate_num = rate_num;
@@ -1263,9 +1295,14 @@ impl Api {
 
     /// The timeline's titles painted for a `width` × `height` frame, as
     /// the stills that stand in for them.
-    fn title_clips(&self, session: &Session, width: u32, height: u32) -> Vec<ExportClip> {
+    fn title_clips(
+        &self,
+        document: &Document<Model>,
+        width: u32,
+        height: u32,
+    ) -> Vec<ExportClip> {
         self.titles
-            .clips(&session.document(), width, height)
+            .clips(document, width, height)
             .into_iter()
             .map(|title| title.clip)
             .collect()
@@ -4176,6 +4213,56 @@ mod tests {
         }));
         assert_eq!(unknown.code, ErrorCode::NotFound);
         assert_eq!(api.stopper().cancel_all(), 0, "nothing left to stop");
+    }
+
+    #[test]
+    fn an_export_refuses_a_timeline_or_range_it_cannot_render() {
+        let (mut api, scratch, _) = api();
+        let path = project(&mut api, &scratch, "Scoped");
+        let added = view(ok(api.dispatch(Request::EditApply {
+            path: path.clone(),
+            command: Box::new(Command::AddMedia {
+                item: still("/nowhere/still.png"),
+            }),
+        })));
+        ok(api.dispatch(Request::EditApply {
+            path: path.clone(),
+            command: Box::new(Command::AddClipAtFirstFree {
+                media_id: added.created_id.expect("minted"),
+                start: 0.0,
+            }),
+        }));
+        let output = scratch
+            .path()
+            .join("out.mp4")
+            .to_string_lossy()
+            .into_owned();
+        let mut try_export = |spec: ExportSpec| {
+            err(api.dispatch(Request::ExportRun {
+                path: path.clone(),
+                spec: ExportSpec {
+                    output: output.clone(),
+                    ..spec
+                },
+            }))
+        };
+        let not_an_id = try_export(ExportSpec {
+            timeline: Some("nope".into()),
+            ..ExportSpec::default()
+        });
+        assert_eq!(not_an_id.code, ErrorCode::Invalid);
+        let reversed = try_export(ExportSpec {
+            from: Some(3.0),
+            to: Some(1.0),
+            ..ExportSpec::default()
+        });
+        assert_eq!(reversed.code, ErrorCode::Refused);
+        // A still lasts five seconds: nothing is on the timeline after.
+        let past_the_end = try_export(ExportSpec {
+            from: Some(9.0),
+            ..ExportSpec::default()
+        });
+        assert_eq!(past_the_end.code, ErrorCode::Refused, "{past_the_end}");
     }
 
     #[test]

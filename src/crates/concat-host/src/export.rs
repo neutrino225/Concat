@@ -48,6 +48,92 @@ pub struct ExportSpec {
     pub hdr: bool,
 }
 
+/// What of the project an export renders: a timeline, the one showing
+/// when none is named, and a stretch of it, all of it when none is given.
+/// Exporting a Short on its own is a scope: its timeline, or the stretch
+/// of the edit it is.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Scope {
+    /// The timeline; none is the one showing.
+    pub timeline: Option<concat_doc::model::SequenceId>,
+    /// From and to, in seconds on that timeline; none is all of it.
+    pub range: Option<(f64, f64)>,
+}
+
+impl Scope {
+    /// Where the stretch began on its timeline, in seconds, for
+    /// [`ExportRequest::effect_time_offset`]: what keeps the frame grid
+    /// and every shader's clock where they were on the whole timeline.
+    pub fn origin(&self) -> f64 {
+        self.range.map_or(0.0, |(from, _)| from)
+    }
+}
+
+/// The project as an export of `scope` sees it: a copy whose timeline
+/// showing is the one to render, from zero to its end. For a range, that
+/// is a timeline made of just that stretch, cut as a split cuts, so keys,
+/// speed, fades and transitions stay at their moment of the picture.
+/// The project itself is not changed.
+///
+/// Refuses a timeline the project has not got, a range that is not a
+/// stretch of time, and one in which nothing is.
+pub fn scoped(
+    project: &concat_doc::Document<concat_doc::model::Model>,
+    scope: &Scope,
+) -> Result<concat_doc::Document<concat_doc::model::Model>, String> {
+    use concat_doc::commands::{Command, run};
+    use concat_doc::{Origin, Tick};
+
+    let mut document = project.clone();
+    if let Some(timeline) = scope.timeline {
+        if !document.sequences.contains(timeline) {
+            return Err("The project has no such timeline.".into());
+        }
+        if document.view.showing != Some(timeline) {
+            let mut draft = document.begin("Export", Origin(0));
+            draft.view.showing = Some(timeline);
+            document = draft
+                .commit()
+                .map_err(|_| "The timeline could not be chosen.".to_owned())?
+                .document()
+                .clone();
+        }
+    }
+    let Some((from, to)) = scope.range else {
+        return Ok(document);
+    };
+    if !(from.is_finite() && to.is_finite()) || from < 0.0 || to <= from {
+        return Err("A range runs from a time to a later one, both from zero on.".into());
+    }
+    let (Some(start), Some(end)) = (
+        Tick::from_display_seconds(from),
+        Tick::from_display_seconds(to),
+    ) else {
+        return Err("That range is out of reach.".into());
+    };
+    let Some(sequence) = document.view.showing else {
+        return Err("Nothing on the timeline.".into());
+    };
+    if start >= document.end_of(sequence) {
+        return Err("Nothing on the timeline in that range.".into());
+    }
+    let command = Command::DuplicateTimeline {
+        sequence,
+        span: Some((start, end)),
+        frame: None,
+        name: None,
+    };
+    let outcome = run(&document, &command, Origin(0)).map_err(|error| error.to_string())?;
+    let document = match outcome.commit {
+        Some(commit) => commit.document().clone(),
+        None => document,
+    };
+    if document.showing_end() <= Tick::ZERO {
+        return Err("Nothing on the timeline in that range.".into());
+    }
+    Ok(document)
+}
+
 /// One progress report: which frame of how many, in which stage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Progress {

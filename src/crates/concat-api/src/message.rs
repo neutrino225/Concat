@@ -625,6 +625,18 @@ pub struct ExportSpec {
     /// SDR timeline.
     #[serde(default)]
     pub hdr: Option<bool>,
+    /// The timeline to render, by id (`timeline.read` lists them); the
+    /// one showing when absent. A Short made with `shorts.create` is a
+    /// timeline of its own, so naming it exports just the Short.
+    #[serde(default)]
+    pub timeline: Option<String>,
+    /// Where on that timeline to start, in seconds; its start when
+    /// absent. The file starts there.
+    #[serde(default)]
+    pub from: Option<f64>,
+    /// Where on that timeline to stop, in seconds; its end when absent.
+    #[serde(default)]
+    pub to: Option<f64>,
 }
 
 /// The project as it stands after a change: the document in its file's
