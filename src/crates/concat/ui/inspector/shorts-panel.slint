@@ -132,7 +132,7 @@ component WindowPicker inherits Rectangle {
     property <float> start-zoom;
     property <length> start-w;
     TouchArea {
-        mouse-cursor: root.zooming ? nwse-resize : move;
+        mouse-cursor: root.zooming ? MouseCursor.nwse-resize : MouseCursor.move;
         pointer-event(event) => {
             if event.kind == PointerEventKind.down {
                 root.zooming = Math.abs(self.mouse-x - (box.x + box.width)) < 10px

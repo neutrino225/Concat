@@ -16,7 +16,7 @@
 //! numbers ([`read`]).
 
 use concat_doc::commands::{Command, HAIR, ItemPatch, KeyProperty};
-use concat_doc::model::{Background, Content, Ease, Item, ItemId, Key, MediaKind, Model, Take};
+use concat_doc::model::{Background, Content, Ease, Item, ItemId, MediaKind, Model, Take};
 use concat_doc::{Tick, TickDur};
 
 #[cfg(test)]

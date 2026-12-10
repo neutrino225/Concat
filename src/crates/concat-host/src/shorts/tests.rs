@@ -730,8 +730,9 @@ fn deepest_zoom_reaches_the_edges_within_the_documents_offsets() {
         let p = LAND.placement(Window { x, y: 0.5, zoom });
         assert!(p.offset_x.abs() <= 3.0 && p.offset_y.abs() <= 3.0, "{p:?}");
         let back = LAND.window_of(p.scale, p.offset_x, p.offset_y).unwrap();
-        // Held at the picture's edge, not short of it.
-        let half = 0.5 / zoom * (1080.0 / 1920.0) / (608.0 / 1080.0) * (1080.0 / 1080.0);
-        assert!((back.x - x).abs() <= half + 0.01, "{back:?} for {x}");
+        // Held at the picture's edge, not short of it: the window's
+        // centre stops half its width in from the edge.
+        let half = 0.5 / (LAND.cover() * zoom);
+        assert!(((back.x - x).abs() - half).abs() <= 1e-3, "{back:?} for {x}");
     }
 }
