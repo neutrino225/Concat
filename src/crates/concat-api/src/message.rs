@@ -388,6 +388,44 @@ pub enum Request {
         /// The project folder.
         path: String,
     },
+    /// Gives picture clips a vertical layout - for a Short or a Reel cut
+    /// from landscape footage - as one undo step: `crop` fills the frame
+    /// with a window of the picture, `fitBlur` shows all of it over its
+    /// own blurred copy, `off` puts it back as first placed. Clips that
+    /// are not pictures are left alone and listed in `skipped`.
+    #[serde(rename = "shorts.layout")]
+    ShortsLayout {
+        /// The project folder.
+        path: String,
+        /// The clips.
+        clip_ids: Vec<String>,
+        /// The layout.
+        layout: ShortsLayoutSpec,
+    },
+    /// Pans a clip in the crop layout across its picture, as one undo
+    /// step: each move holds the window until `glide` before its `time`,
+    /// then arrives at its own.
+    #[serde(rename = "shorts.pan")]
+    ShortsPan {
+        /// The project folder.
+        path: String,
+        /// The clip, in the crop layout.
+        clip_id: String,
+        /// The moves, in any order.
+        moves: Vec<ShortsMove>,
+    },
+    /// The vertical layout a clip shows at a time, and its window when
+    /// cropped.
+    #[serde(rename = "shorts.window")]
+    ShortsWindow {
+        /// The project folder.
+        path: String,
+        /// The clip.
+        clip_id: String,
+        /// Seconds on the timeline; the clip's start when absent.
+        #[serde(default)]
+        time: Option<f64>,
+    },
     /// The Stickers page: every figure card, in order, each with the look
     /// it places. A caller lays one with `edit.apply` `addShapeClip`, the
     /// card's `style` as the command's, so it lands as the window's would.
@@ -756,6 +794,111 @@ pub struct CaptionsEdited {
     pub replaced: usize,
 }
 
+/// A vertical layout, by name.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum ShortsLayoutSpec {
+    /// The picture fills the frame, showing a window of it.
+    Crop {
+        /// The window's centre across the picture, 0 (left) to 1 (right);
+        /// 0.5 when absent.
+        #[serde(default)]
+        x: Option<f64>,
+        /// Its centre down, 0 (top) to 1 (bottom); 0.5 when absent.
+        #[serde(default)]
+        y: Option<f64>,
+        /// How far in, 1 (the largest window) and up; 1 when absent.
+        #[serde(default)]
+        zoom: Option<f64>,
+    },
+    /// The whole picture across the frame over its own blurred copy.
+    FitBlur {
+        /// How soft the copy is, 0 to 1; 0.6 when absent.
+        #[serde(default)]
+        blur: Option<f64>,
+        /// A factor over the fitted size, 1 to 8: a little above 1 trims
+        /// the sides; 1 when absent.
+        #[serde(default)]
+        zoom: Option<f64>,
+        /// Down from centred as a share of the frame's height, -0.5 to
+        /// 0.5; below zero lifts the picture; 0 when absent.
+        #[serde(default)]
+        shift_y: Option<f64>,
+    },
+    /// Fitted and centred, as first placed.
+    Off,
+}
+
+/// One pan of a cropped clip.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShortsMove {
+    /// When the window is reached, in seconds on the timeline.
+    pub time: f64,
+    /// The window's centre across the picture, 0 to 1.
+    pub x: f64,
+    /// Its centre down, 0 to 1.
+    pub y: f64,
+    /// How far in; the zoom shown at `time` when absent.
+    #[serde(default)]
+    pub zoom: Option<f64>,
+    /// Seconds the move takes; 0 is a cut; 0.4 when absent.
+    #[serde(default)]
+    pub glide: Option<f64>,
+}
+
+/// [`Request::ShortsLayout`]'s answer.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ShortsApplied {
+    /// The project after the edit.
+    #[serde(flatten)]
+    pub view: EditorView,
+    /// The clips left alone, and why.
+    pub skipped: Vec<SkippedClip>,
+}
+
+/// A clip a layout left alone.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Serialize, Clone, PartialEq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct SkippedClip {
+    /// The clip.
+    pub clip_id: String,
+    /// Why, in words.
+    pub reason: String,
+}
+
+/// [`Request::ShortsWindow`]'s answer.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Serialize, Clone, PartialEq, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ShortsWindowInfo {
+    /// `crop`, `fitBlur`, `off`, or `custom` for a picture placed by hand.
+    pub layout: String,
+    /// The window's centre across, 0 to 1, when cropped.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub x: Option<f64>,
+    /// Its centre down, 0 to 1, when cropped.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub y: Option<f64>,
+    /// The zoom, when cropped or fitted over a blur.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub zoom: Option<f64>,
+    /// The deepest zoom this clip can take, when its size is known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_zoom: Option<f64>,
+    /// The blur behind, when fitted over a blur.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blur: Option<f64>,
+    /// The offset down, when fitted over a blur.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shift_y: Option<f64>,
+}
+
 /// What a request hands back. Serialised as the payload alone: the variant
 /// is implied by the method, so a caller that sent `project.get` reads an
 /// editor view and nothing wraps it.
@@ -803,6 +946,10 @@ pub enum Reply {
     Captions(Vec<CaptionInfo>),
     /// [`Request::CaptionsEdit`].
     CaptionsEdited(Box<CaptionsEdited>),
+    /// [`Request::ShortsLayout`].
+    ShortsApplied(Box<ShortsApplied>),
+    /// [`Request::ShortsWindow`].
+    ShortsWindow(ShortsWindowInfo),
 }
 
 /// One title's or shape's painted block, in fractions of the frame, before

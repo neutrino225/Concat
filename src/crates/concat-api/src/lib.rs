@@ -63,7 +63,8 @@ pub use message::{
     CaptionSegment, CaptionStyleInfo, CaptionWord, CaptionWordInfo, CaptionsEdited, ClipBounds,
     Dirs, Done, EditorView, ErrorCode, Event, ExportSpec, Fill, JobState, JobStatus, ModelInfo,
     ModelsInfo, PackageInfo, ParamInfo, PeaksInfo, Picture, Reply, Request, Response, SettingsView,
-    ShapeCard, Started, VersionInfo, VoiceItem, Written,
+    ShapeCard, ShortsApplied, ShortsLayoutSpec, ShortsMove, ShortsWindowInfo, SkippedClip, Started,
+    VersionInfo, VoiceItem, Written,
 };
 
 /// The export sheet's middle quality, and what an export gets when the
@@ -508,6 +509,23 @@ impl Api {
             Request::TemplateList => Ok(Reply::Templates(templates::list(&self.dirs.config))),
             Request::ShapesList => Ok(Reply::Shapes(shape_cards())),
             Request::ClipsBounds { path } => Ok(Reply::Bounds(self.bounds(&path)?)),
+            Request::ShortsLayout {
+                path,
+                clip_ids,
+                layout,
+            } => Ok(Reply::ShortsApplied(Box::new(
+                self.shorts_layout(&path, &clip_ids, layout)?,
+            ))),
+            Request::ShortsPan {
+                path,
+                clip_id,
+                moves,
+            } => view(self.shorts_pan(&path, &clip_id, &moves)?),
+            Request::ShortsWindow {
+                path,
+                clip_id,
+                time,
+            } => Ok(Reply::ShortsWindow(self.shorts_window(&path, &clip_id, time)?)),
             Request::ProjectCover {
                 path,
                 output,
@@ -1031,6 +1049,170 @@ impl Api {
         self.stabilizers.cancel();
         self.exporter.cancel();
         Ok(())
+    }
+
+    /// [`Request::ShortsLayout`]: the layout on every clip that can take
+    /// it, as one undo step.
+    pub fn shorts_layout(
+        &mut self,
+        path: &str,
+        clip_ids: &[String],
+        spec: ShortsLayoutSpec,
+    ) -> Result<ShortsApplied, ApiError> {
+        use concat_host::shorts::{self, DEFAULT_BLUR, Layout, Window};
+        let items = clip_ids
+            .iter()
+            .map(|text| clip_id(text))
+            .collect::<Result<Vec<_>, _>>()?;
+        let layout = match spec {
+            ShortsLayoutSpec::Crop { x, y, zoom } => Layout::Crop(Window {
+                x: x.unwrap_or(0.5),
+                y: y.unwrap_or(0.5),
+                zoom: zoom.unwrap_or(1.0),
+            }),
+            ShortsLayoutSpec::FitBlur {
+                blur,
+                zoom,
+                shift_y,
+            } => Layout::FitBlur {
+                blur: blur.unwrap_or(DEFAULT_BLUR),
+                zoom: zoom.unwrap_or(1.0),
+                shift_y: shift_y.unwrap_or(0.0),
+            },
+            ShortsLayoutSpec::Off => Layout::Off,
+        };
+        let document = self.session(path)?.document();
+        let applied = shorts::layout(document.tables(), &items, &layout);
+        let skipped = applied
+            .skipped
+            .iter()
+            .map(|(item, why)| SkippedClip {
+                clip_id: item.to_string(),
+                reason: why.to_string(),
+            })
+            .collect();
+        if applied.is_empty() {
+            return Err(ApiError::invalid(
+                "None of those clips is a picture that can take a vertical layout.",
+            ));
+        }
+        let view = self.apply_doc(path, applied.command)?;
+        Ok(ShortsApplied { view, skipped })
+    }
+
+    /// [`Request::ShortsPan`]: the moves as keys, one undo step.
+    pub fn shorts_pan(
+        &mut self,
+        path: &str,
+        clip: &str,
+        moves: &[ShortsMove],
+    ) -> Result<EditorView, ApiError> {
+        use concat_host::shorts::{self, DEFAULT_GLIDE, Move, Read, Window};
+        let item = clip_id(clip)?;
+        let document = self.session(path)?.document();
+        let model = document.tables();
+        let found = model
+            .items
+            .get(item)
+            .ok_or_else(|| ApiError::invalid(format!("no clip {clip} on any timeline")))?;
+        let (start, offset) = (found.start, found.offset);
+        let mut planned = Vec::with_capacity(moves.len());
+        for (index, m) in moves.iter().enumerate() {
+            let time = concat_doc::Tick::from_display_seconds(m.time).ok_or_else(|| {
+                ApiError::invalid(format!("move {index}'s time is not a time"))
+            })?;
+            let glide = match m.glide {
+                None => DEFAULT_GLIDE,
+                Some(g) => concat_doc::TickDur::from_display_seconds(g.max(0.0))
+                    .ok_or_else(|| ApiError::invalid(format!("move {index}'s glide is not a time")))?,
+            };
+            let zoom = match m.zoom {
+                Some(zoom) => zoom,
+                None => match shorts::read(model, item, offset + (time - start)) {
+                    Ok(Read::Crop(window)) => window.zoom,
+                    _ => 1.0,
+                },
+            };
+            planned.push(Move {
+                time,
+                window: Window {
+                    x: m.x,
+                    y: m.y,
+                    zoom,
+                },
+                glide,
+            });
+        }
+        let command = shorts::pan(model, item, &planned).map_err(ApiError::invalid)?;
+        self.apply_doc(path, command)
+    }
+
+    /// [`Request::ShortsWindow`]: the layout a clip shows at a time.
+    pub fn shorts_window(
+        &self,
+        path: &str,
+        clip: &str,
+        time: Option<f64>,
+    ) -> Result<ShortsWindowInfo, ApiError> {
+        use concat_host::shorts::{self, Read};
+        let item = clip_id(clip)?;
+        let document = self.session(path)?.document();
+        let model = document.tables();
+        let found = model
+            .items
+            .get(item)
+            .ok_or_else(|| ApiError::invalid(format!("no clip {clip} on any timeline")))?;
+        let at = match time {
+            None => found.offset,
+            Some(seconds) => {
+                let t = concat_doc::Tick::from_display_seconds(seconds)
+                    .ok_or_else(|| ApiError::invalid("time is not a time"))?;
+                let end = found.start + found.len;
+                if t < found.start || t > end {
+                    return Err(ApiError::invalid(format!(
+                        "That time is outside the clip, which runs from {:.2}s to {:.2}s.",
+                        found.start.display_seconds(),
+                        end.display_seconds()
+                    )));
+                }
+                found.offset + (t - found.start)
+            }
+        };
+        let read = shorts::read(model, item, at)
+            .map_err(|why| ApiError::invalid(format!("That clip has no vertical layout: {why}.")))?;
+        let max_zoom = shorts::fit_of(model, item).ok().map(|fit| fit.max_zoom());
+        Ok(match read {
+            Read::Crop(window) => ShortsWindowInfo {
+                layout: "crop".into(),
+                x: Some(window.x),
+                y: Some(window.y),
+                zoom: Some(window.zoom),
+                max_zoom,
+                ..ShortsWindowInfo::default()
+            },
+            Read::FitBlur {
+                blur,
+                zoom,
+                shift_y,
+            } => ShortsWindowInfo {
+                layout: "fitBlur".into(),
+                zoom: Some(zoom),
+                blur: Some(blur),
+                shift_y: Some(shift_y),
+                max_zoom,
+                ..ShortsWindowInfo::default()
+            },
+            Read::Off => ShortsWindowInfo {
+                layout: "off".into(),
+                max_zoom,
+                ..ShortsWindowInfo::default()
+            },
+            Read::Custom => ShortsWindowInfo {
+                layout: "custom".into(),
+                max_zoom,
+                ..ShortsWindowInfo::default()
+            },
+        })
     }
 
     /// [`Request::ClipsBounds`]: each title's and shape's block as the
@@ -2706,6 +2888,12 @@ fn not_open(path: &str) -> ApiError {
 }
 
 /// The edit layer's no, as the code that says so.
+/// A clip's id from its text, or why it is not one.
+fn clip_id(text: &str) -> Result<ItemId, ApiError> {
+    text.parse::<ItemId>()
+        .map_err(|error| ApiError::invalid(format!("{text:?} is no id here: {error}")))
+}
+
 fn refused(message: String) -> ApiError {
     ApiError::new(ErrorCode::Refused, message)
 }
@@ -2921,6 +3109,212 @@ mod tests {
             refused,
             json!({ "error": { "code": "refused", "message": "no" } })
         );
+    }
+
+    /// A 1080x1920 project holding two 1920x1080 stills and a title, for
+    /// the vertical layouts: its path and the three clip ids.
+    fn portrait_with_gameplay(api: &mut Api, scratch: &tempfile::TempDir) -> (String, [String; 3]) {
+        let location = scratch.path().join("projects");
+        std::fs::create_dir_all(&location).expect("location");
+        let location = location.to_string_lossy().into_owned();
+        ok(api.dispatch(Request::ProjectCreate {
+            location: location.clone(),
+            name: "Short".to_owned(),
+            video: Some(VideoSettings {
+                canvas: None,
+                width: 1080,
+                height: 1920,
+                rate_num: 30,
+                rate_den: 1,
+                color_space: Default::default(),
+            }),
+        }));
+        let path = format!("{location}/Short");
+        let mut wide = still("/nowhere/game.png");
+        wide.width = Some(1920);
+        wide.height = Some(1080);
+        let media_id = view(ok(api.dispatch(Request::EditApply {
+            path: path.clone(),
+            command: Box::new(Command::AddMedia { item: wide }),
+        })))
+        .created_id
+        .expect("minted");
+        let mut ids = Vec::new();
+        for start in [0.0, 10.0] {
+            let placed = view(ok(api.dispatch(Request::EditApply {
+                path: path.clone(),
+                command: Box::new(Command::AddClipAtFirstFree {
+                    media_id: media_id.clone(),
+                    start,
+                }),
+            })));
+            ids.push(placed.created_id.expect("a clip"));
+        }
+        let title = view(ok(api.dispatch(Request::EditApply {
+            path: path.clone(),
+            command: Box::new(serde_json::from_value(json!({ "op": "addTextClip", "start": 0.0 })).expect("addTextClip")),
+        })));
+        ids.push(title.created_id.expect("a title"));
+        (path, [ids[0].clone(), ids[1].clone(), ids[2].clone()])
+    }
+
+    fn window(api: &mut Api, path: &str, clip: &str, time: Option<f64>) -> ShortsWindowInfo {
+        match ok(api.dispatch(Request::ShortsWindow {
+            path: path.to_owned(),
+            clip_id: clip.to_owned(),
+            time,
+        })) {
+            Reply::ShortsWindow(info) => info,
+            _ => panic!("not a window"),
+        }
+    }
+
+    #[test]
+    fn layout_crop_then_window_reads_it() {
+        let (mut api, scratch, _) = api();
+        let (path, [a, _, _]) = portrait_with_gameplay(&mut api, &scratch);
+        assert_eq!(window(&mut api, &path, &a, None).layout, "off");
+        ok(api.dispatch(Request::ShortsLayout {
+            path: path.clone(),
+            clip_ids: vec![a.clone()],
+            layout: ShortsLayoutSpec::Crop {
+                x: None,
+                y: None,
+                zoom: None,
+            },
+        }));
+        let info = window(&mut api, &path, &a, Some(1.0));
+        assert_eq!(info.layout, "crop");
+        assert!((info.x.unwrap() - 0.5).abs() < 1e-6);
+        assert!((info.y.unwrap() - 0.5).abs() < 1e-6);
+        assert!((info.zoom.unwrap() - 1.0).abs() < 1e-6);
+        assert!(info.max_zoom.unwrap() > 2.0);
+    }
+
+    #[test]
+    fn layout_reports_skipped_and_refuses_when_none_take_it() {
+        let (mut api, scratch, _) = api();
+        let (path, [a, _, title]) = portrait_with_gameplay(&mut api, &scratch);
+        let applied = match ok(api.dispatch(Request::ShortsLayout {
+            path: path.clone(),
+            clip_ids: vec![a, title.clone()],
+            layout: ShortsLayoutSpec::FitBlur {
+                blur: None,
+                zoom: None,
+                shift_y: Some(-0.1),
+            },
+        })) {
+            Reply::ShortsApplied(applied) => applied,
+            _ => panic!("not applied"),
+        };
+        assert_eq!(applied.skipped.len(), 1);
+        assert_eq!(applied.skipped[0].clip_id, title);
+        let refused = err(api.dispatch(Request::ShortsLayout {
+            path: path.clone(),
+            clip_ids: vec![title],
+            layout: ShortsLayoutSpec::Off,
+        }));
+        assert_eq!(refused.code, ErrorCode::Invalid);
+        let refused = err(api.dispatch(Request::ShortsLayout {
+            path,
+            clip_ids: vec!["nonsense".into()],
+            layout: ShortsLayoutSpec::Off,
+        }));
+        assert!(refused.message.contains("no id"), "{}", refused.message);
+    }
+
+    #[test]
+    fn pan_then_window_at_time() {
+        let (mut api, scratch, _) = api();
+        let (path, [a, _, _]) = portrait_with_gameplay(&mut api, &scratch);
+        ok(api.dispatch(Request::ShortsLayout {
+            path: path.clone(),
+            clip_ids: vec![a.clone()],
+            layout: ShortsLayoutSpec::Crop {
+                x: None,
+                y: None,
+                zoom: None,
+            },
+        }));
+        let start = clips(&api, &path)[0].1.start;
+        let at = secs(start) + 2.0;
+        ok(api.dispatch(Request::ShortsPan {
+            path: path.clone(),
+            clip_id: a.clone(),
+            moves: vec![ShortsMove {
+                time: at,
+                x: 0.8,
+                y: 0.5,
+                zoom: None,
+                glide: None,
+            }],
+        }));
+        let there = window(&mut api, &path, &a, Some(at));
+        assert!((there.x.unwrap() - 0.8).abs() < 1e-6, "{there:?}");
+        let before = window(&mut api, &path, &a, Some(at - 0.5));
+        assert!((before.x.unwrap() - 0.5).abs() < 1e-6, "{before:?}");
+        let outside = err(api.dispatch(Request::ShortsPan {
+            path,
+            clip_id: a,
+            moves: vec![ShortsMove {
+                time: 1000.0,
+                x: 0.9,
+                y: 0.5,
+                zoom: None,
+                glide: None,
+            }],
+        }));
+        assert!(outside.message.contains("outside the clip"), "{}", outside.message);
+    }
+
+    #[test]
+    fn layout_is_one_undo() {
+        let (mut api, scratch, _) = api();
+        let (path, [a, b, _]) = portrait_with_gameplay(&mut api, &scratch);
+        let before = clips(&api, &path);
+        ok(api.dispatch(Request::ShortsLayout {
+            path: path.clone(),
+            clip_ids: vec![a, b],
+            layout: ShortsLayoutSpec::Crop {
+                x: Some(0.2),
+                y: None,
+                zoom: Some(1.5),
+            },
+        }));
+        assert_ne!(clips(&api, &path), before);
+        ok(api.dispatch(Request::EditUndo { path: path.clone() }));
+        assert_eq!(clips(&api, &path), before);
+    }
+
+    #[test]
+    fn shorts_requests_read_from_json() {
+        let request: Request = serde_json::from_value(json!({
+            "method": "shorts.layout",
+            "path": "/p",
+            "clipIds": ["a"],
+            "layout": { "kind": "fitBlur", "shiftY": -0.1 },
+        }))
+        .expect("reads");
+        assert_eq!(
+            request,
+            Request::ShortsLayout {
+                path: "/p".into(),
+                clip_ids: vec!["a".into()],
+                layout: ShortsLayoutSpec::FitBlur {
+                    blur: None,
+                    zoom: None,
+                    shift_y: Some(-0.1),
+                },
+            }
+        );
+        let pan: Request = serde_json::from_value(json!({
+            "method": "shorts.pan",
+            "path": "/p",
+            "clipId": "a",
+            "moves": [{ "time": 3.0, "x": 0.9, "y": 0.5 }],
+        }))
+        .expect("reads");
+        assert!(matches!(pan, Request::ShortsPan { .. }));
     }
 
     #[test]
