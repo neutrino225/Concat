@@ -172,13 +172,16 @@ fn zoom_clamped() {
         zoom: 100.0,
         ..Window::default()
     });
-    assert!(close(deep.scale, 8.0, 1e-9));
+    // The deepest is short of the document's 8: past it, reaching an edge
+    // would need an offset beyond the document's 3 frames.
+    assert!(close(deep.scale, LAND.most_scale(), 1e-9));
+    assert!(LAND.most_scale() < 8.0 && LAND.most_scale() > 6.5, "{}", LAND.most_scale());
     let shallow = LAND.placement(Window {
         zoom: 0.2,
         ..Window::default()
     });
     assert!(close(shallow.scale, LAND.cover(), 1e-12));
-    assert!(close(LAND.max_zoom(), 8.0 / LAND.cover(), 1e-12));
+    assert!(close(LAND.max_zoom(), LAND.most_scale() / LAND.cover(), 1e-12));
 }
 
 #[test]
