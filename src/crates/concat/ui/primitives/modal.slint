@@ -488,28 +488,41 @@ export component ActionPair inherits HorizontalLayout {
     alignment: end;
     spacing: 8px;
 
-    if Theme.ok-first: Button {
-        primary: !root.danger;
-        danger: root.danger;
-        glyph: root.action-glyph;
-        label: root.action-label;
-        enabled: root.action-enabled;
-        clicked => { root.act(); }
+    // Two buttons that are always there, each taking the part its place
+    // calls for, rather than a go-ahead built on whichever side of Cancel
+    // the platform wants: a button under an `if` kept the width of the
+    // label it was built with, and the confirmation sheet's is built
+    // empty, so its Delete came out a sliver wide.
+    Button {
+        property <bool> go: Theme.ok-first;
+        primary: self.go && !root.danger;
+        danger: self.go && root.danger;
+        glyph: self.go ? root.action-glyph : Glyph.none;
+        label: self.go ? root.action-label : root.cancel-label;
+        enabled: self.go ? root.action-enabled : root.cancel-enabled;
+        clicked => {
+            if (self.go) {
+                root.act();
+            } else {
+                root.cancel();
+            }
+        }
     }
 
     Button {
-        label: root.cancel-label;
-        enabled: root.cancel-enabled;
-        clicked => { root.cancel(); }
-    }
-
-    if !Theme.ok-first: Button {
-        primary: !root.danger;
-        danger: root.danger;
-        glyph: root.action-glyph;
-        label: root.action-label;
-        enabled: root.action-enabled;
-        clicked => { root.act(); }
+        property <bool> go: !Theme.ok-first;
+        primary: self.go && !root.danger;
+        danger: self.go && root.danger;
+        glyph: self.go ? root.action-glyph : Glyph.none;
+        label: self.go ? root.action-label : root.cancel-label;
+        enabled: self.go ? root.action-enabled : root.cancel-enabled;
+        clicked => {
+            if (self.go) {
+                root.act();
+            } else {
+                root.cancel();
+            }
+        }
     }
 }
 
