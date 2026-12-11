@@ -7,6 +7,7 @@
 
 mod edits;
 mod fixture;
+mod runs;
 
 use concat_doc::commands::{self, Command};
 use concat_doc::file::{self, Note, Refused};
@@ -108,7 +109,7 @@ fn an_empty_document_is_a_few_lines() {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(128))]
+    #![proptest_config(ProptestConfig::with_cases(runs::cases(128)))]
 
     #[test]
     fn every_document_reads_back_as_it_was_and_saves_to_the_same_bytes(
@@ -657,5 +658,104 @@ fn a_cover_of_a_still_is_written_as_its_file() {
     assert!(
         notes[0].starts_with("the cover: kept as it was"),
         "{notes:?}"
+    );
+}
+
+#[test]
+fn an_ambient_background_is_written_and_read_back() {
+    let doc = small();
+    let ambient = apply(&doc, |draft| {
+        let seq = draft.view.showing.unwrap();
+        draft
+            .sequences
+            .update(seq, |sequence| {
+                sequence.background = concat_doc::model::Background::Ambient { amount: 0.4 };
+            })
+            .unwrap();
+    });
+    let text = file::write(&ambient);
+    assert!(text.contains(r#""background":{"ambient":0.4}"#), "{text}");
+    let back = open(&text);
+    assert_eq!(back.tables(), ambient.tables());
+}
+
+/// [`small`] with two more timelines in the Shorts queue, one exported
+/// with every part, one to do with none.
+fn queued() -> Document<Model> {
+    use concat_doc::model::{QueueStatus, Queued};
+    apply(&small(), |draft| {
+        let edit = draft.view.showing.unwrap();
+        let hook = draft.items.ids().next().unwrap();
+        let mut shorts = Vec::new();
+        for name in ["Short 1", "Short 2", "Short 3"] {
+            let id: SequenceId = draft.mint().unwrap();
+            draft
+                .sequences
+                .insert(id, Sequence::new(name, concat_doc::model::Frame::hd()))
+                .unwrap();
+            shorts.push(id);
+        }
+        draft.view.queue = vec![
+            Queued {
+                sequence: shorts[0],
+                status: QueueStatus::Exported,
+                source: Some((edit, at(1.5))),
+                hook: Some(hook),
+                template: Some("warzone".into()),
+            },
+            Queued {
+                sequence: shorts[1],
+                status: QueueStatus::Ready,
+                source: None,
+                hook: None,
+                template: None,
+            },
+            Queued {
+                sequence: shorts[2],
+                status: QueueStatus::ToDo,
+                source: None,
+                hook: None,
+                template: None,
+            },
+        ];
+    })
+}
+
+#[test]
+fn a_queue_reads_back_as_it_was() {
+    let doc = queued();
+    let text = file::write(&doc);
+    assert!(
+        text.contains(
+            r#""queue":[{"timeline":"tl5","status":"exported","from":{"timeline":"tl1","at":"#
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains(r#""hook":"c4","template":"warzone"}"#),
+        "{text}"
+    );
+    assert!(
+        text.contains(r#"{"timeline":"tl6","status":"ready"},{"timeline":"tl7","status":"todo"}]"#),
+        "{text}"
+    );
+    let back = open(&text);
+    assert_eq!(back.tables(), doc.tables());
+    assert_eq!(file::write(&back), text);
+}
+
+#[test]
+fn a_queue_entry_of_nothing_is_set_aside_and_written_back() {
+    let doc = queued();
+    let text = file::write(&doc).replace(
+        r#"{"timeline":"tl7","status":"todo"}"#,
+        r#"{"timeline":"tl7","status":"todo"},{"timeline":"tl999","status":"ready"}"#,
+    );
+    let (back, notes) = open_saying(&text);
+    assert_eq!(back.view.queue, doc.view.queue);
+    assert!(notes.iter().any(|note| note.contains("tl999")), "{notes:?}");
+    assert!(
+        file::write(&back).contains("tl999"),
+        "set aside and written back"
     );
 }

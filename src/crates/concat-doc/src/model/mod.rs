@@ -239,9 +239,9 @@ pub use ids::{
 };
 pub use index::{Derive, Indexed, ItemIndex, Items, LaneIndex, Lanes, SequenceIndex, Sequences};
 pub use item::{
-    Blend, BrushTool, Content, Crop, CutIn, Cutout, CutoutMode, Enhanced, Heard, Item, Link,
-    LinkKind, Loop, MediaCut, Motion, Move, Nest, Picture, Sound, Stabilize, Stroke, Subject, Take,
-    VoiceKind, VoiceMix,
+    Blend, BrushTool, Content, Crop, CutIn, Cutout, CutoutMode, EDGE_MOST, Edge, Enhanced, Heard,
+    Item, Link, LinkKind, Loop, MediaCut, Motion, Move, Nest, Picture, Sound, Stabilize, Stroke,
+    Subject, Take, VoiceKind, VoiceMix,
 };
 pub use look::{
     CaptionLook, Gradient, LineHead, ShapeKind, ShapeShadow, ShapeStyle, StrokeAlign, StrokeDash,
@@ -252,7 +252,9 @@ pub use media::{
     BeatMarks, ColorRange, ColorSpace, Media, MediaKind, MediaOrigin, Size, SoundStream,
 };
 pub use order::{NotAnOrderKey, OrderKey};
-pub use sequence::{Background, Color, Cover, Font, Frame, Held, Lane, Marker, Sequence, View};
+pub use sequence::{
+    Background, Color, Cover, Font, Frame, Held, Lane, Marker, QueueStatus, Queued, Sequence, View,
+};
 pub use timing::{
     FASTEST, GraphFault, SLOWEST, Speed, SpeedGraph, SpeedPoint, TICK_LIMIT, TimeCurve, TimeMap,
     TimePoint, dur_in_range, len_in_range, tick_in_range,
@@ -482,6 +484,8 @@ impl Schema for Model {
     ///   document does not have. A tab of a sequence that only the
     ///   restored document has comes back after the tab it followed
     ///   there.
+    /// - The Shorts queue is carried as the tabs are, with the present's
+    ///   statuses (see `carry_queue`).
     fn carry_view(present: &Self, restored: &Self) -> Self {
         let has = |id: &SequenceId| restored.sequences.contains(*id);
         let mut shown = restored.clone();
@@ -502,6 +506,67 @@ impl Schema for Model {
             tabs.insert(after.map_or(0, |position| position + 1), *tab);
         }
         shown.view.tabs = tabs;
+        shown.view.queue = carry_queue(present, restored);
         shown
     }
+}
+
+/// The queue across a step of undo or redo, carried as tabs are: the
+/// present queue less the Shorts the restored document lacks, plus those
+/// the step brings back, each after the entry it followed. Statuses are
+/// the present's, except that an exported Short whose clips the step
+/// changes is to do again, since its file no longer shows it; a hook the
+/// present forgot comes back when the restored document holds it.
+/// Every clip on `sequence`'s lanes, by id.
+fn clips_of(model: &Model, sequence: SequenceId) -> Vec<(ItemId, &Item)> {
+    let mut clips: Vec<(ItemId, &Item)> = model
+        .lanes
+        .index()
+        .of(sequence)
+        .flat_map(|(lane, _)| model.items.index().on_lane(lane).map(|(id, _, _)| id))
+        .filter_map(|id| model.items.get(id).map(|item| (id, &**item)))
+        .collect();
+    clips.sort_by_key(|(id, _)| *id);
+    clips
+}
+
+fn carry_queue(present: &Model, restored: &Model) -> Vec<Queued> {
+    let mut queue: Vec<Queued> = present
+        .view
+        .queue
+        .iter()
+        .filter(|q| restored.sequences.contains(q.sequence))
+        .map(|q| {
+            let mut q = q.clone();
+            if q.hook.is_none()
+                && let Some(was) = restored
+                    .view
+                    .queue
+                    .iter()
+                    .find(|r| r.sequence == q.sequence)
+                && was.hook.is_some_and(|hook| restored.items.contains(hook))
+            {
+                q.hook = was.hook;
+            }
+            if q.status == QueueStatus::Exported
+                && clips_of(present, q.sequence) != clips_of(restored, q.sequence)
+            {
+                q.status = QueueStatus::ToDo;
+            }
+            q
+        })
+        .collect();
+    for (at, queued) in restored.view.queue.iter().enumerate() {
+        if present.sequences.contains(queued.sequence)
+            || queue.iter().any(|q| q.sequence == queued.sequence)
+        {
+            continue;
+        }
+        let after = at.checked_sub(1).and_then(|before| {
+            let previous = restored.view.queue[before].sequence;
+            queue.iter().position(|q| q.sequence == previous)
+        });
+        queue.insert(after.map_or(0, |position| position + 1), queued.clone());
+    }
+    queue
 }

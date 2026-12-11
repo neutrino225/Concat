@@ -191,6 +191,11 @@ pub enum Request {
         path: String,
         /// The template's name.
         name: String,
+        /// Whether each slot takes the length of the file put in it, what
+        /// follows it on the timeline (an end title, say) moving to suit;
+        /// off keeps the template's lengths, as a cut to music wants.
+        #[serde(default)]
+        fit_slots: bool,
     },
 
     /// Renders an open project's active timeline to a file, exactly as
@@ -418,7 +423,8 @@ pub enum Request {
     /// into a new portrait timeline of its own (1080x1920 unless a size is
     /// given), its picture clips laid out (a centred crop unless a layout
     /// is given), shown in a tab of its own. The edit's own clips are not
-    /// touched. Two undo steps: the copy, then the layout. The answer's
+    /// touched. One undo step, the copy and its look and hook together;
+    /// when the layout or the hook is refused, nothing is made. The answer's
     /// `createdId` is the new timeline, which `export.run` takes as
     /// `timeline` to render just the Short.
     #[serde(rename = "shorts.create")]
@@ -442,8 +448,64 @@ pub enum Request {
         #[serde(default)]
         name: Option<String>,
         /// The layout its picture clips take; a centred crop when absent.
+        /// Not with `template`.
         #[serde(default)]
         layout: Option<ShortsLayoutSpec>,
+        /// A Short template by id or name (`shorts.templates` lists them):
+        /// its layout, colour looks and hook style, put on in one step.
+        #[serde(default)]
+        template: Option<String>,
+        /// A hook's words, placed at the Short's start in the template's
+        /// hook style, or bold without a template.
+        #[serde(default)]
+        hook_text: Option<String>,
+        /// Into the Shorts queue without showing it.
+        #[serde(default)]
+        queue: Option<bool>,
+    },
+    /// The Short templates: the built-ins ("Warzone", "Gameplay",
+    /// "Cinematic", "Full frame") and the user's own.
+    #[serde(rename = "shorts.templates")]
+    ShortsTemplates,
+    /// Saves a Short template from how a clip is laid out now and the
+    /// effects on it, under `name`; one of that name is replaced. The
+    /// hook style is kept with it for `shorts.create`'s `hookText`.
+    #[serde(rename = "shorts.saveTemplate")]
+    ShortsSaveTemplate {
+        /// The project folder.
+        path: String,
+        /// The laid-out picture clip.
+        clip_id: String,
+        /// The template's name.
+        name: String,
+        /// The hook's look; none when absent.
+        #[serde(default)]
+        hook_style: Option<ShortsHookStyle>,
+        /// How long the hook stays, in seconds; 3 when absent.
+        #[serde(default)]
+        hook_seconds: Option<f64>,
+    },
+    /// Puts a hook on a timeline: `text` as a bold title from its very
+    /// start for `seconds` (3 when absent, no longer than the timeline),
+    /// above everything on it. It sits in the room above the first picture
+    /// when a smaller or lowered `fit` layout leaves enough, and high in
+    /// the frame otherwise. One undo step; the answer's `createdId` is the
+    /// title, which `clip.update` and `title.*` restyle like any other.
+    #[serde(rename = "shorts.hook")]
+    ShortsHook {
+        /// The project folder.
+        path: String,
+        /// The timeline; the one showing when absent.
+        #[serde(default)]
+        timeline_id: Option<String>,
+        /// The words.
+        text: String,
+        /// Its look; `bold` when absent.
+        #[serde(default)]
+        style: Option<ShortsHookStyle>,
+        /// How long it stays up, in seconds; 3 when absent.
+        #[serde(default)]
+        seconds: Option<f64>,
     },
     /// The vertical layout a clip shows at a time, and its window when
     /// cropped.
@@ -839,7 +901,7 @@ pub struct CaptionsEdited {
 
 /// A vertical layout, by name.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -859,7 +921,38 @@ pub enum ShortsLayoutSpec {
         #[serde(default)]
         zoom: Option<f64>,
     },
-    /// The whole picture across the frame over its own blurred copy.
+    /// The picture at any size from half the frame's width up, over a
+    /// fill: its own blurred copy, an ambient glow of it, or one colour.
+    Fit {
+        /// What fills around the picture: `blur` when absent.
+        #[serde(default)]
+        fill: Option<ShortsFill>,
+        /// How soft a blur or a glow is, 0 to 1; 0.6 when absent.
+        #[serde(default)]
+        amount: Option<f64>,
+        /// A colour fill's colour, `#rrggbb`; black when absent.
+        #[serde(default)]
+        colour: Option<String>,
+        /// A factor over the fitted size, 0.5 to 8: 1 is the whole picture
+        /// across the frame, 0.5 half as wide; 1 when absent.
+        #[serde(default)]
+        size: Option<f64>,
+        /// Down from centred as a share of the frame's height, -0.5 to
+        /// 0.5; above zero lowers the picture to leave room for a hook; 0
+        /// when absent.
+        #[serde(default)]
+        shift_y: Option<f64>,
+        /// A line round the picture in this colour, `#rrggbb`; with only
+        /// a width, orange (#ff5a1f). No line when both are absent.
+        #[serde(default)]
+        edge_colour: Option<String>,
+        /// The line's thickness as a share of the frame's height, up to
+        /// 0.05; 0.003 when only a colour is given, 0 for none.
+        #[serde(default)]
+        edge_width: Option<f64>,
+    },
+    /// The older name of `fit` with a blur: the whole picture across the
+    /// frame over its own blurred copy.
     FitBlur {
         /// How soft the copy is, 0 to 1; 0.6 when absent.
         #[serde(default)]
@@ -875,6 +968,66 @@ pub enum ShortsLayoutSpec {
     },
     /// Fitted and centred, as first placed.
     Off,
+}
+
+/// How a hook title looks.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ShortsHookStyle {
+    /// White capitals in Anton, outlined in black, with a shadow.
+    #[default]
+    Bold,
+    /// Black words in Archivo Black on a yellow plate.
+    Plate,
+    /// Yellow capitals in Anton with a thick black outline.
+    Pop,
+    /// White Anton outlined in black with a shadow, in the casing typed.
+    Classic,
+}
+
+/// One Short template: a layout, a hook's look and colour looks under a
+/// name, as `shorts.create` takes by `template`.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShortTemplateInfo {
+    /// What `shorts.create` asks for it by.
+    pub id: String,
+    /// Its name.
+    pub name: String,
+    /// Whether it ships with the app; a user's own when false.
+    pub builtin: bool,
+    /// `crop`, `fit` or `off`.
+    pub layout: String,
+    /// With `fit`, what fills around the picture.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fill: Option<ShortsFill>,
+    /// With `fit`, the picture over its fitted size.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<f64>,
+    /// With `fit` and a line round the picture, the line's colour.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edge_colour: Option<String>,
+    /// The hook's look, when the template has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hook_style: Option<ShortsHookStyle>,
+    /// The effect packages it adds to each picture, in order.
+    pub looks: Vec<String>,
+}
+
+/// What fills the frame around a picture in the `fit` layout.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ShortsFill {
+    /// The picture's own copy, enlarged and blurred.
+    Blur,
+    /// The picture's own copy spread wider, darkened and its colours lifted:
+    /// the picture glowing into the frame.
+    Ambient,
+    /// One colour.
+    Colour,
 }
 
 /// One pan of a cropped clip.
@@ -924,24 +1077,40 @@ pub struct SkippedClip {
 #[derive(Serialize, Clone, PartialEq, Debug, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ShortsWindowInfo {
-    /// `crop`, `fitBlur`, `off`, or `custom` for a picture placed by hand.
+    /// `crop`, `fit`, `off`, or `custom` for a picture placed by hand.
     pub layout: String,
+    /// What fills around the picture, when fitted: `blur`, `ambient` or
+    /// `colour`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fill: Option<ShortsFill>,
+    /// How soft a blur or a glow is, when fitted over one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub amount: Option<f64>,
+    /// A colour fill's colour, `#rrggbb`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub colour: Option<String>,
+    /// The picture's size over its fitted size, when fitted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<f64>,
+    /// The line round the picture's colour, when fitted with one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edge_colour: Option<String>,
+    /// The line's thickness, a share of the frame's height.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edge_width: Option<f64>,
     /// The window's centre across, 0 to 1, when cropped.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub x: Option<f64>,
     /// Its centre down, 0 to 1, when cropped.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub y: Option<f64>,
-    /// The zoom, when cropped or fitted over a blur.
+    /// The zoom, when cropped.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub zoom: Option<f64>,
     /// The deepest zoom this clip can take, when its size is known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_zoom: Option<f64>,
-    /// The blur behind, when fitted over a blur.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub blur: Option<f64>,
-    /// The offset down, when fitted over a blur.
+    /// The offset down, when fitted.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shift_y: Option<f64>,
 }
@@ -997,6 +1166,10 @@ pub enum Reply {
     ShortsApplied(Box<ShortsApplied>),
     /// [`Request::ShortsWindow`].
     ShortsWindow(ShortsWindowInfo),
+    /// [`Request::ShortsTemplates`].
+    ShortTemplates(Vec<ShortTemplateInfo>),
+    /// [`Request::ShortsSaveTemplate`].
+    ShortTemplate(ShortTemplateInfo),
 }
 
 /// One title's or shape's painted block, in fractions of the frame, before

@@ -92,6 +92,14 @@ pub fn clips_of(
                 clip.hidden |= !lane.visible;
                 clip.muted |= lane.muted;
                 clip.backdrop = backdrop.filter(|_| clip.kind.is_visual());
+                clip.edge = item
+                    .picture
+                    .edge
+                    .filter(|edge| edge.width > 0.0 && clip.kind.is_visual())
+                    .map(|edge| crate::ExportEdge {
+                        rgb: [edge.color.r, edge.color.g, edge.color.b],
+                        width: edge.width,
+                    });
                 out.push(clip);
             }
         }
@@ -638,6 +646,7 @@ fn backdrop_of(model: &Model, background: &Background) -> Option<ExportBackdrop>
     match background {
         Background::None | Background::Unknown(_) => None,
         Background::Blur { amount } => Some(ExportBackdrop::Blur { amount: *amount }),
+        Background::Ambient { amount } => Some(ExportBackdrop::Ambient { amount: *amount }),
         Background::Color(color) => Some(ExportBackdrop::Colour {
             rgb: [color.r, color.g, color.b],
         }),

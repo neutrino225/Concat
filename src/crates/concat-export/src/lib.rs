@@ -373,6 +373,28 @@ pub struct ExportClip {
     /// black and for every other clip. See `Timeline::background_of`.
     #[serde(default)]
     pub backdrop: Option<ExportBackdrop>,
+    /// A line round the picture, drawn between its background and itself.
+    #[serde(default)]
+    pub edge: Option<ExportEdge>,
+}
+
+/// A line round a picture, resolved for drawing.
+#[derive(Deserialize, Clone, Copy, PartialEq, Debug)]
+pub struct ExportEdge {
+    /// Its colour.
+    pub rgb: [u8; 3],
+    /// How thick, as a share of the frame's height.
+    pub width: f64,
+}
+
+/// What is drawn behind one clip's picture: its background, and a line
+/// round it. One of them at least.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Behind {
+    /// What fills the frame where the picture does not reach.
+    pub backdrop: Option<ExportBackdrop>,
+    /// The line round the picture.
+    pub edge: Option<ExportEdge>,
 }
 
 /// A clip's background, resolved for drawing: the document's
@@ -388,6 +410,14 @@ pub enum ExportBackdrop {
     Blur {
         /// How soft, `0..=1`: a Gaussian of a twelfth of the frame's
         /// shorter side at one.
+        amount: f64,
+    },
+    /// The clip's own picture, enlarged to cover the frame, blurred
+    /// [`AMBIENT_SPREAD`] times as far as [`ExportBackdrop::Blur`] at the
+    /// same amount, then darkened, its colours lifted and its edges
+    /// shaded (see [`ambient_pass`]): the picture glowing into the frame.
+    Ambient {
+        /// How soft, `0..=1`, as a blur's.
         amount: f64,
     },
     /// One opaque colour.
@@ -483,6 +513,7 @@ impl ExportClip {
             highlighted: false,
             reveal_map: None,
             backdrop: None,
+            edge: None,
         }
     }
 }
@@ -1644,7 +1675,7 @@ fn shapes_at(
 /// no background rather than a failed frame.
 fn with_backdrops(
     layers: Vec<PlannedLayer>,
-    backdrops: &HashMap<ClipId, ExportBackdrop>,
+    backdrops: &HashMap<ClipId, Behind>,
     opaque: impl Fn(ClipId) -> bool,
     pool: &concat_media::ReaderPool,
     (width, height): (u32, u32),
@@ -1654,12 +1685,28 @@ fn with_backdrops(
     }
     let mut out = Vec::with_capacity(layers.len() + 1);
     for layer in layers {
-        let drawn = backdrops
-            .get(&layer.clip)
+        let behind = backdrops.get(&layer.clip);
+        let edge = behind
+            .and_then(|behind| behind.edge)
+            .and_then(|edge| layer.edge(edge.rgb, edge.width * f64::from(height), width, height));
+        let drawn = behind
+            .and_then(|behind| behind.backdrop.as_ref())
             .filter(|_| !layer.covers(width, height, opaque(layer.clip)))
-            .and_then(|backdrop| backdrop_of(backdrop, pool, (width, height)))
-            .and_then(|backdrop| layer.backdrop(&backdrop, width, height, blur_pass));
+            .and_then(|backdrop| {
+                let drawn = backdrop_of(backdrop, pool, (width, height))
+                    .and_then(|planned| layer.backdrop(&planned, width, height, blur_pass));
+                // An ambient glow is a wide blur, then toned: the tone runs
+                // after the blur, on the background layer alone.
+                match backdrop {
+                    ExportBackdrop::Ambient { .. } => drawn.map(|mut drawn| {
+                        drawn.effects.extend(ambient_pass());
+                        drawn
+                    }),
+                    _ => drawn,
+                }
+            });
         out.extend(drawn);
+        out.extend(edge);
         out.push(layer);
     }
     out
@@ -1676,6 +1723,9 @@ fn backdrop_of(
     match backdrop {
         ExportBackdrop::Blur { amount } => Some(concat_render::Backdrop::Blur {
             sigma: ExportBackdrop::sigma(*amount, width, height),
+        }),
+        ExportBackdrop::Ambient { amount } => Some(concat_render::Backdrop::Blur {
+            sigma: ExportBackdrop::sigma(*amount, width, height) * AMBIENT_SPREAD,
         }),
         ExportBackdrop::Colour { rgb } => Some(concat_render::Backdrop::Colour(*rgb)),
         ExportBackdrop::Image {
@@ -1708,6 +1758,25 @@ fn backdrop_of(
             }
         }
     }
+}
+
+/// How much further an ambient background spreads than a blur at the same
+/// amount: far enough that no shape in it reads, only its light.
+pub const AMBIENT_SPREAD: f32 = 1.6;
+
+/// The tone an ambient background is given after its blur, through the
+/// colour panel every picture carries (`concat.adjust`): a stop darker,
+/// so the picture stands out from it, its colours a quarter richer, so the
+/// dark still reads as the picture's own light, and its edges shaded.
+fn ambient_pass() -> Option<ShaderPass> {
+    Catalogue::builtin().get("concat.adjust")?.pass(
+        &BTreeMap::from([
+            ("exposure".to_owned(), -1.0),
+            ("saturation".to_owned(), 25.0),
+            ("vignette".to_owned(), 35.0),
+        ]),
+        None,
+    )
 }
 
 /// The Gaussian blur's pass at `radius` pixels: the package every blurred

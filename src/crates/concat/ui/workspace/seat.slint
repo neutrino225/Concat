@@ -107,6 +107,10 @@ export component Seat inherits Rectangle {
             pane-seat: root.index;
             pane-removable: Editor.seats.length > 1;
             pane-removed => { root.removed(); }
+            shorts-queue: Editor.shorts-queue;
+            shorts-left: Editor.shorts-left;
+            short-review(id) => { Editor.short-review(id); }
+            shorts-export-ready => { Editor.shorts-export-ready(); }
 
             items: Editor.media;
             templates: Editor.templates;
@@ -180,7 +184,7 @@ export component Seat inherits Rectangle {
             audition: Editor.library-audition;
             audition-filter(id) => { Editor.library-audition-filter(id); }
             apply-audio(id) => { Editor.library-apply-audio(id); }
-            save-template => { Editor.library-save-template(); }
+            save-template(fit) => { Editor.library-save-template(fit); }
             use-template(path) => { Editor.library-use-template(path); }
             import-lut => { Editor.library-import-lut(); }
             add-adjustment(label) => { Editor.library-add-adjustment(label); }
@@ -447,6 +451,8 @@ export component Seat inherits Rectangle {
             tracks: Editor.tracks;
             clips: Editor.clips;
             key-marks: Editor.key-marks;
+            mark-in: Editor.mark-in;
+            mark-out: Editor.mark-out;
             tool: Editor.tool;
             snap: Editor.snap;
             playhead-snap: Editor.playhead-snap;

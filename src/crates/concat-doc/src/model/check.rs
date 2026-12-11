@@ -222,6 +222,8 @@ pub enum Rule {
     },
     /// A sequence is open in two tabs.
     TabTwice,
+    /// A sequence is in the Shorts queue twice.
+    QueuedTwice,
     /// The document has sequences and none is showing.
     NothingShowing,
     /// Two fonts are the one file.
@@ -457,7 +459,9 @@ impl<'a> Check<'a> {
 
     fn background(&mut self, id: AnyId, what: &'static str, background: &Background) {
         match background {
-            Background::Blur { amount } => self.number(id, what, *amount, Domain::Unit),
+            Background::Blur { amount } | Background::Ambient { amount } => {
+                self.number(id, what, *amount, Domain::Unit)
+            }
             Background::Image(media) => match self.after.media.get(*media) {
                 None => self.fault(
                     id,
@@ -829,6 +833,14 @@ fn one_item(cx: &mut Check<'_>, id: ItemId, item: &Item) {
     }
     if let Some(background) = &p.background {
         cx.background(any, "picture.background", background);
+    }
+    if let Some(edge) = &p.edge {
+        cx.number(
+            any,
+            "picture.edge.width",
+            edge.width,
+            Domain::Between(0.0, super::item::EDGE_MOST),
+        );
     }
     for movement in [&p.motion.enter, &p.motion.exit].into_iter().flatten() {
         cx.len(any, "picture.motion", movement.len);
@@ -1468,6 +1480,21 @@ pub(crate) fn view(cx: &mut Check<'_>) {
         }
         if !seen.insert(*tab) {
             cx.fault(*tab, Rule::TabTwice);
+        }
+    }
+    let mut queued = BTreeSet::new();
+    for entry in &view.queue {
+        if !after.sequences.contains(entry.sequence) {
+            cx.fault(
+                entry.sequence,
+                Rule::Dangling {
+                    what: "view.queue",
+                    to: entry.sequence.any(),
+                },
+            );
+        }
+        if !queued.insert(entry.sequence) {
+            cx.fault(entry.sequence, Rule::QueuedTwice);
         }
     }
     if view.showing.is_none()

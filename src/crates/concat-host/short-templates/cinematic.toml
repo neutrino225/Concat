@@ -1,0 +1,18 @@
+# A film Short: the picture a little larger than the width over black, a
+# quiet hook, and a teal and warm grade.
+name = "Cinematic"
+order = 3
+
+[layout]
+kind = "fit"
+fill = "colour"
+colour = "#000000"
+size = 1.25
+shift = 0.0
+
+[hook]
+style = "classic"
+seconds = 3.0
+
+[[look]]
+package = "concat.cinematic-game"

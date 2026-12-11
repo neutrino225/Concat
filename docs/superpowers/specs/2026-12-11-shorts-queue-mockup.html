@@ -1,0 +1,214 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>Shorts queue mockups</title><style>
+  .cx { --bg:#0e0e10; --pane:#1c1c1f; --pane2:#232327; --line:#2c2c31; --tx:#e9e9ec; --mut:#8d8d95; --acc:#d4f53c; --clip:#2f6fd0;
+        background:var(--bg); color:var(--tx); font:12px/1.35 -apple-system,system-ui,sans-serif; border-radius:12px; padding:0 6px 6px; border:1px solid #2a2a2e; }
+  .cx * { box-sizing:border-box; }
+  .top { height:30px; display:flex; align-items:center; gap:14px; padding:0 8px; color:#cfcfd4; }
+  .dots { display:flex; gap:6px; } .dots i { width:10px; height:10px; border-radius:50%; background:#3a3a3f; display:block; }
+  .top .t { margin:auto; color:#d6d6da; } .top .t small { color:var(--mut); margin-left:4px; }
+  .exp { background:var(--acc); color:#111; font-weight:600; border-radius:6px; padding:3px 10px; }
+  .g { display:grid; grid-template-columns:250px 1fr 210px; gap:6px; }
+  .p { background:var(--pane); border-radius:10px; overflow:hidden; }
+  .tabsrow { display:flex; gap:2px; padding:6px; border-bottom:1px solid var(--line); }
+  .it { width:42px; text-align:center; color:var(--mut); font-size:10.5px; padding:3px 0; border-radius:6px; position:relative; }
+  .it b { display:block; font-size:13px; font-weight:400; }
+  .it.on { background:var(--pane2); color:var(--tx); }
+  .bdg { position:absolute; top:-2px; right:1px; background:var(--acc); color:#111; font-weight:700; font-size:9.5px; border-radius:8px; padding:0 5px; line-height:14px; }
+  .lib { display:flex; min-height:250px; }
+  .side { width:84px; border-right:1px solid var(--line); padding:6px 4px; color:#c9c9ce; }
+  .side div { padding:4px 7px; border-radius:6px; display:flex; justify-content:space-between; }
+  .side .h { color:var(--mut); font-size:11px; padding-top:6px; }
+  .side .on { background:var(--pane2); }
+  .side span { color:var(--mut); }
+  .grid { flex:1; padding:8px; display:flex; flex-wrap:wrap; gap:8px; align-content:flex-start; }
+  .thumb { width:76px; height:44px; border-radius:5px; background:linear-gradient(120deg,#6d6152,#a7b7c7 45%,#4c5a6a); position:relative; }
+  .thumb.v { width:46px; height:80px; background:#000; overflow:hidden; }
+  .thumb.v:before { content:""; position:absolute; left:-12px; right:-12px; top:26px; height:30px; background:linear-gradient(120deg,#6d6152,#a7b7c7 45%,#4c5a6a); border-top:1px solid #ff7a2f; border-bottom:1px solid #ff7a2f; }
+  .thumb.v:after { content:"hook"; position:absolute; top:10px; width:100%; text-align:center; font:700 8px Impact,sans-serif; color:#fff; }
+  .qc { width:100%; display:flex; gap:8px; padding:5px; border-radius:7px; background:var(--pane2); align-items:center; }
+  .qc.sel { outline:1.5px solid var(--acc); }
+  .qc .m { flex:1; } .qc .m div:first-child { font-weight:600; }
+  .qc .m div { color:var(--mut); font-size:11px; }
+  .st { font-size:10px; border-radius:7px; padding:1px 6px; }
+  .todo { background:#3a3a40; color:#d6d6da; } .ready { background:#38461a; color:var(--acc); } .done { background:#24344f; color:#9fc1f5; }
+  .lbl { color:var(--mut); font-size:10.5px; margin:2px 0; }
+  .ph { padding:8px 10px; display:flex; justify-content:space-between; border-bottom:1px solid var(--line); }
+  .ph b { font-weight:600; } .ph span { color:var(--mut); }
+  .stage { height:236px; display:flex; align-items:center; justify-content:center; }
+  .wide { width:300px; height:169px; background:linear-gradient(120deg,#6d6152,#a7b7c7 45%,#4c5a6a); border-radius:2px; }
+  .tall { width:118px; height:210px; background:#000; position:relative; overflow:hidden; }
+  .tall:before { content:""; position:absolute; left:-30px; right:-30px; top:58px; height:94px; background:linear-gradient(120deg,#6d6152,#a7b7c7 45%,#4c5a6a); border-top:2px solid #ff7a2f; border-bottom:2px solid #ff7a2f; }
+  .tall:after { content:"bad timing..."; position:absolute; top:28px; width:100%; text-align:center; font:700 14px Impact,'Anton',sans-serif; color:#fff; }
+  .ctl { display:flex; justify-content:space-between; align-items:center; padding:6px 8px; border-top:1px solid var(--line); color:var(--mut); }
+  .tc { background:var(--pane2); border-radius:6px; padding:2px 8px; color:var(--tx); }
+  .play { color:var(--acc); }
+  .det { padding:8px 10px; display:flex; flex-direction:column; gap:5px; }
+  .det .hd { color:var(--mut); font-size:10.5px; letter-spacing:.05em; margin-top:4px; }
+  .row { display:flex; justify-content:space-between; } .row span:first-child { color:#bdbdc3; }
+  .fld { background:var(--pane2); border-radius:6px; padding:4px 7px; display:flex; justify-content:space-between; }
+  .btn { background:var(--pane2); border-radius:6px; padding:5px; text-align:center; }
+  .btn.a { background:var(--acc); color:#111; font-weight:600; }
+  .tl { margin-top:6px; background:var(--pane); border-radius:10px; overflow:hidden; position:relative; }
+  .ttabs { display:flex; gap:2px; padding:4px 6px 0; border-bottom:1px solid var(--line); }
+  .ttabs div { padding:5px 12px; color:var(--mut); border-radius:6px 6px 0 0; }
+  .ttabs .on { background:var(--pane2); color:var(--tx); }
+  .ttabs .sh:before { content:"▯ "; color:var(--acc); }
+  .tools { padding:5px 10px; color:var(--mut); letter-spacing:6px; border-bottom:1px solid var(--line); }
+  .lanes { position:relative; padding:6px 10px 8px 70px; }
+  .lane { height:22px; margin:4px 0; position:relative; }
+  .clip { position:absolute; top:0; bottom:0; background:var(--clip); border-radius:4px; }
+  .clip.t { background:#d24a9a; } .clip.a { background:#2b5a3c; }
+  .ruler { height:14px; color:#6c6c74; font-size:9.5px; display:flex; justify-content:space-between; padding-right:30px; }
+  .span { position:absolute; top:22px; bottom:4px; left:46%; width:15%; background:rgba(212,245,60,.13); border-left:2px solid var(--acc); border-right:2px solid var(--acc); }
+  .pop { position:absolute; left:41%; top:-8px; background:#2a2a2f; border:1px solid #3a3a40; border-radius:8px; padding:4px; box-shadow:0 6px 18px #000a; display:flex; flex-direction:column; gap:2px; min-width:180px; z-index:2; }
+  .pop div { padding:5px 8px; border-radius:5px; display:flex; justify-content:space-between; }
+  .pop .hi { background:var(--acc); color:#111; font-weight:600; }
+  .pop span { opacity:.6; }
+  .toast { position:absolute; right:10px; bottom:10px; background:#232327; border:1px solid #34343a; border-radius:9px; padding:7px 10px; display:flex; gap:7px; align-items:center; box-shadow:0 6px 18px #0009; }
+  .toast i { color:#4cd07d; font-style:normal; }
+  .note { color:#9a9aa2; margin:8px 2px 0; font-size:12.5px; }
+  .note b { color:#ddd; }
+  .rv { display:grid; grid-template-columns:120px 1fr 220px; gap:6px; }
+  .strip { display:flex; flex-direction:column; gap:6px; padding:8px; }
+  .strip .s { display:flex; gap:6px; align-items:center; padding:4px; border-radius:7px; }
+  .strip .s.sel { background:var(--pane2); outline:1.5px solid var(--acc); }
+
+  body { background:#111113; color:#e9e9ec; font:14px/1.45 -apple-system,system-ui,sans-serif; margin:0; padding:24px; }
+  .wrap { max-width:1180px; margin:0 auto; }
+  h2 { margin:0 0 4px; } .subtitle { color:#9a9aa2; margin:0 0 18px; } h3 { margin:22px 0 10px; }
+  .cx { min-width:980px; }
+  .section { overflow-x:auto; }
+  .cards { display:flex; flex-direction:column; gap:18px; }
+  .opt { border:2px solid #2a2a2e; border-radius:14px; padding:10px; cursor:pointer; }
+  .opt.selected { border-color:#d4f53c; }
+  .opt .card-body h3 { margin:10px 0 4px; } .opt .card-body p { color:#a7a7ae; margin:0; max-width:900px; }
+</style></head><body><div class="wrap">
+
+<h2>Shorts queue — in Concat's real layout</h2>
+<p class="subtitle">Built from a screenshot of your editor (Warzone hook project). Gameplay is drawn as a gradient. Part 1 is the same either way; part 2 is the choice.</p>
+
+<div class="section">
+<h3>1 · Editing the full video: send a highlight to the queue</h3>
+<div class="cx">
+  <div class="top"><div class="dots"><i></i><i></i><i></i></div><span>File</span><span>Edit</span><span>View</span><div class="t">Warzone session 12 <small>saved</small></div><span class="exp">⇪ Export</span></div>
+  <div class="g">
+    <div class="p">
+      <div class="tabsrow">
+        <div class="it on"><b>▣</b>Media</div><div class="it"><b>♫</b>Audio</div><div class="it"><b>T</b>Text</div><div class="it"><b>▭</b>Captions</div>
+        <div class="it"><b>▯</b>Shorts<span class="bdg">3</span></div>
+      </div>
+      <div class="lib">
+        <div class="side"><div class="h">⌄ Media</div><div class="on">All media <span>1</span></div><div>Video <span>1</span></div><div>Audio</div><div>Images</div></div>
+        <div class="grid"><div><div class="thumb"></div><div style="color:var(--mut);font-size:10.5px;margin-top:3px">session-12.mp4</div></div></div>
+      </div>
+    </div>
+    <div class="p">
+      <div class="ph"><b>Preview</b><span>1920 × 1080 · 60 fps</span><span>▣ ⌄</span></div>
+      <div class="stage"><div class="wide"></div></div>
+      <div class="ctl"><span class="tc">00:10:12:20</span><span>⏮ ◁ <span class="play">▶</span> ▷ ⏭</span><span>Half ⌄</span></div>
+    </div>
+    <div class="p"><div class="det"><div class="hd">CLIP</div><div class="row"><span>Name</span><span>session-12.mp4</span></div><div class="row"><span>Opacity</span><span>100%</span></div><div class="row"><span>Speed</span><span>1×</span></div><div class="hd">EFFECTS</div><div class="row"><span>Dynamic Vibrance</span><span>●</span></div></div></div>
+  </div>
+  <div class="tl">
+    <div class="ttabs"><div class="on">Timeline 1</div><div>+</div></div>
+    <div class="tools">+ ↶ ↷ ⫿ ✂ ⤴ ⇤ ⇥ 🗑 ✋ ✥ 🔗 T 🔊 🎙</div>
+    <div class="lanes">
+      <div class="ruler"><span>00:00</span><span>05:00</span><span>10:00</span><span>15:00</span><span>20:00</span></div>
+      <div class="lane"><div class="clip t" style="left:10%;width:6%"></div></div>
+      <div class="lane"><div class="clip" style="left:0;width:94%"></div></div>
+      <div class="lane"><div class="clip a" style="left:0;width:94%"></div></div>
+      <div class="span"></div>
+      <div class="pop"><div class="hi">▯ Add to Shorts queue <span>⇧Q</span></div><div>New Short <span></span></div><div>Split here <span>S</span></div></div>
+    </div>
+    <div class="toast"><i>✓</i> Added “Short 3” to the queue · Warzone template</div>
+  </div>
+</div>
+<p class="note">You mark In/Out (I and O) or select clips, then press <b>Add to Shorts queue</b> (Shift+Q, the right-click menu, or a button in the toolbar). The Short is made straight away with your default template and hook, but no tab opens and you stay on <b>Timeline 1</b>. A new <b>Shorts</b> icon tab sits in the left pane with a lime count of Shorts not yet exported. <i>(My call: put it right after Captions so it's never hidden behind the scroll arrow.)</i></p>
+</div>
+
+<div class="section">
+<h3>2 · Working through the queue — which feels right?</h3>
+<div class="cards">
+
+  <div class="opt" data-choice="a" onclick="pick(this)">
+    <div class="card-image">
+      <div class="cx" style="padding-top:6px">
+        <div class="g" style="grid-template-columns:230px 1fr 200px">
+          <div class="p">
+            <div class="tabsrow"><div class="it"><b>▣</b>Media</div><div class="it"><b>♫</b>Audio</div><div class="it"><b>T</b>Text</div><div class="it on"><b>▯</b>Shorts<span class="bdg">3</span></div></div>
+            <div style="padding:8px;display:flex;flex-direction:column;gap:6px">
+              <div class="lbl">QUEUE · 3 to finish</div>
+              <div class="qc sel"><div class="thumb v"></div><div class="m"><div>Short 3</div><div>10:08 – 10:26 · 18s</div><span class="st todo">To do</span></div></div>
+              <div class="qc"><div class="thumb v"></div><div class="m"><div>Short 2</div><div>06:40 – 07:04 · 24s</div><span class="st todo">To do</span></div></div>
+              <div class="qc"><div class="thumb v"></div><div class="m"><div>Short 1</div><div>02:15 – 02:46 · 31s</div><span class="st ready">Ready</span></div></div>
+              <div class="lbl">EXPORTED</div>
+              <div class="qc" style="opacity:.6"><div class="thumb v"></div><div class="m"><div>Clutch 1v3</div><div>Yesterday</div><span class="st done">Exported</span></div></div>
+              <div class="btn">Export all ready (1)</div>
+            </div>
+          </div>
+          <div class="p">
+            <div class="ph"><b>Preview</b><span>1080 × 1920</span></div>
+            <div class="stage" style="height:300px"><div class="tall"></div></div>
+            <div class="ctl"><span class="tc">00:00:03</span><span class="play">▶</span><span>Half ⌄</span></div>
+          </div>
+          <div class="p"><div class="det">
+            <div class="hd">SHORTS</div>
+            <div class="lbl">Template</div><div class="fld"><span>Warzone</span><span>⌄</span></div>
+            <div class="lbl">Layout</div><div class="fld"><span>Fit · 1.8×</span><span>⌄</span></div>
+            <div class="lbl">Hook</div><div class="fld"><span>bad timing...</span></div>
+            <div class="fld"><span>Bold</span><span>2.0 s</span></div>
+            <div style="height:8px"></div>
+            <div class="btn">Mark ready</div>
+            <div class="btn a">Export this Short</div>
+          </div></div>
+        </div>
+        <div class="tl"><div class="ttabs"><div>Timeline 1</div><div class="on sh">Short 3</div><div>+</div></div>
+          <div class="lanes" style="padding-top:4px"><div class="lane"><div class="clip t" style="left:0;width:12%"></div></div><div class="lane"><div class="clip" style="left:0;width:40%"></div></div></div></div>
+      </div>
+    </div>
+    <div class="card-body">
+      <h3>A · Queue list in the Shorts tab, Short opens in the normal editor</h3>
+      <p>The Shorts icon tab lists the queue. Clicking one opens it as a timeline tab with the 9:16 preview and the Shorts panel on the right. You keep every tool (cuts, extra text, sounds). Timeline 1 is one tab away. Only the open Short gets a tab, so the tab row doesn't fill up.</p>
+    </div>
+  </div>
+
+  <div class="opt" data-choice="b" onclick="pick(this)">
+    <div class="card-image">
+      <div class="cx">
+        <div class="top"><span>← Back to Timeline 1</span><div class="t">Shorts review <small>2 of 3</small></div><span class="exp">Export all ready</span></div>
+        <div class="rv">
+          <div class="p strip">
+            <div class="s"><div class="thumb v" style="width:34px;height:60px"></div><span class="st ready">Ready</span></div>
+            <div class="s sel"><div class="thumb v" style="width:34px;height:60px"></div><span class="st todo">To do</span></div>
+            <div class="s"><div class="thumb v" style="width:34px;height:60px"></div><span class="st todo">To do</span></div>
+          </div>
+          <div class="p">
+            <div class="stage" style="height:330px"><div class="tall" style="width:150px;height:267px"></div></div>
+            <div class="ctl"><span class="btn">◀ Prev</span><span class="play">▶ Play</span><span class="btn">Next ▶</span></div>
+          </div>
+          <div class="p"><div class="det">
+            <div class="hd">SHORT 2</div>
+            <div class="lbl">Trim</div><div class="fld"><span>06:40.0</span><span>07:04.2</span></div>
+            <div class="lbl">Template</div><div class="fld"><span>Warzone</span><span>⌄</span></div>
+            <div class="lbl">Hook</div><div class="fld"><span>bad timing...</span></div>
+            <div class="fld"><span>Bold</span><span>2.0 s</span></div>
+            <div style="height:8px"></div>
+            <div class="btn">Open in editor</div>
+            <div class="btn">Mark ready</div>
+            <div class="btn a">Export</div>
+          </div></div>
+        </div>
+      </div>
+    </div>
+    <div class="card-body">
+      <h3>B · A focused review screen</h3>
+      <p>Opening the queue swaps the whole window to a review screen: a big 9:16 preview, only the Short controls (trim, template, hook) and Prev/Next. It's quicker when all you do is tweak hooks and export. Anything deeper goes through “Open in editor”.</p>
+    </div>
+  </div>
+
+</div>
+</div>
+</div>
+<script>
+function pick(el){document.querySelectorAll('.opt').forEach(o=>o.classList.remove('selected'));el.classList.add('selected');
+ if (window.toggleSelect) { try { toggleSelect(el); } catch(e){} } }
+</script></body></html>

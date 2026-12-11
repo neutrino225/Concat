@@ -165,7 +165,7 @@ pub(crate) struct BuiltTimeline {
     pub(crate) cutouts: HashMap<ClipId, CutoutJob>,
     /// What fills the frame behind each picture that has a background; see
     /// [`crate::with_backdrops`].
-    pub(crate) backdrops: HashMap<ClipId, crate::ExportBackdrop>,
+    pub(crate) backdrops: HashMap<ClipId, crate::Behind>,
     /// The clips whose camera shake is taken out.
     pub(crate) stabilized: HashMap<ClipId, StabilizeJob>,
 }
@@ -272,7 +272,7 @@ pub(crate) fn build_timeline(
     let mut chains: HashMap<ClipId, Vec<AppliedFilter>> = HashMap::new();
     let mut reveal_maps: HashMap<ClipId, Arc<RevealMap>> = HashMap::new();
     let mut cutouts: HashMap<ClipId, CutoutJob> = HashMap::new();
-    let mut backdrops: HashMap<ClipId, crate::ExportBackdrop> = HashMap::new();
+    let mut backdrops: HashMap<ClipId, crate::Behind> = HashMap::new();
     let mut stabilized: HashMap<ClipId, StabilizeJob> = HashMap::new();
     let mut highlight: Option<ClipId> = None;
 
@@ -411,8 +411,14 @@ pub(crate) fn build_timeline(
             if clip.highlighted {
                 highlight = Some(id);
             }
-            if let Some(backdrop) = &clip.backdrop {
-                backdrops.insert(id, backdrop.clone());
+            if clip.backdrop.is_some() || clip.edge.is_some() {
+                backdrops.insert(
+                    id,
+                    crate::Behind {
+                        backdrop: clip.backdrop.clone(),
+                        edge: clip.edge,
+                    },
+                );
             }
         }
     }

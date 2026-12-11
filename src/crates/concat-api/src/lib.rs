@@ -32,6 +32,73 @@
 mod contract;
 mod job;
 pub mod message;
+/// How `shorts.create` lays a Short out: a layout, or a template, and a
+/// hook's words.
+pub struct ShortsLook<'a> {
+    /// The layout its pictures take; a centred crop when this and
+    /// `template` are absent.
+    pub layout: Option<ShortsLayoutSpec>,
+    /// A Short template by id or name.
+    pub template: Option<&'a str>,
+    /// A hook's words.
+    pub hook_text: Option<&'a str>,
+    /// Into the Shorts queue, the timeline showing left as it was.
+    pub queue: bool,
+}
+
+fn hook_style_of(style: ShortsHookStyle) -> concat_host::shorts::HookStyle {
+    use concat_host::shorts::HookStyle;
+    match style {
+        ShortsHookStyle::Bold => HookStyle::Bold,
+        ShortsHookStyle::Plate => HookStyle::Plate,
+        ShortsHookStyle::Pop => HookStyle::Pop,
+        ShortsHookStyle::Classic => HookStyle::Classic,
+    }
+}
+
+/// A Short template as the API tells it.
+fn short_template_info(
+    template: &concat_host::shorts::templates::ShortTemplate,
+) -> ShortTemplateInfo {
+    use concat_host::shorts::{Fill, HookStyle, Layout};
+    let (layout, fill, size, edge_colour) = match &template.layout {
+        Layout::Crop(_) => ("crop", None, None, None),
+        Layout::Off => ("off", None, None, None),
+        Layout::Fit {
+            fill, size, edge, ..
+        } => (
+            "fit",
+            Some(match fill {
+                Fill::Blur(_) => ShortsFill::Blur,
+                Fill::Ambient(_) => ShortsFill::Ambient,
+                Fill::Colour(_) => ShortsFill::Colour,
+            }),
+            Some(*size),
+            edge.map(|edge| wire::hex(edge.color)),
+        ),
+    };
+    ShortTemplateInfo {
+        id: template.id.clone(),
+        name: template.name.clone(),
+        builtin: template.builtin,
+        layout: layout.to_owned(),
+        fill,
+        size,
+        edge_colour,
+        hook_style: template.hook.map(|part| match part.style {
+            HookStyle::Bold => ShortsHookStyle::Bold,
+            HookStyle::Plate => ShortsHookStyle::Plate,
+            HookStyle::Pop => ShortsHookStyle::Pop,
+            HookStyle::Classic => ShortsHookStyle::Classic,
+        }),
+        looks: template
+            .looks
+            .iter()
+            .map(|look| look.package.clone())
+            .collect(),
+    }
+}
+
 #[cfg(test)]
 mod project_close_tests;
 pub mod rpc;
@@ -63,8 +130,8 @@ pub use message::{
     CaptionSegment, CaptionStyleInfo, CaptionWord, CaptionWordInfo, CaptionsEdited, ClipBounds,
     Dirs, Done, EditorView, ErrorCode, Event, ExportSpec, Fill, JobState, JobStatus, ModelInfo,
     ModelsInfo, PackageInfo, ParamInfo, PeaksInfo, Picture, Reply, Request, Response, SettingsView,
-    ShapeCard, ShortsApplied, ShortsLayoutSpec, ShortsMove, ShortsWindowInfo, SkippedClip, Started,
-    VersionInfo, VoiceItem, Written,
+    ShapeCard, ShortTemplateInfo, ShortsApplied, ShortsFill, ShortsHookStyle, ShortsLayoutSpec,
+    ShortsMove, ShortsWindowInfo, SkippedClip, Started, VersionInfo, VoiceItem, Written,
 };
 
 /// The export sheet's middle quality, and what an export gets when the
@@ -361,6 +428,7 @@ impl Api {
     /// [`Request::ExportStatus`].
     pub fn job_status(&mut self, job: &str) -> Result<JobStatus, ApiError> {
         self.jobs.reap(&self.book);
+        self.mark_short_exports();
         self.book.status(job).ok_or_else(|| {
             ApiError::new(
                 ErrorCode::NotFound,
@@ -530,14 +598,54 @@ impl Api {
                 height,
                 name,
                 layout,
+                template,
+                hook_text,
+                queue,
             } => Ok(Reply::ShortsApplied(Box::new(self.shorts_create(
                 &path,
                 timeline_id.as_deref(),
                 (from, to),
                 (width, height),
                 name.as_deref(),
-                layout,
+                ShortsLook {
+                    layout,
+                    template: template.as_deref(),
+                    hook_text: hook_text.as_deref(),
+                    queue: queue.unwrap_or(false),
+                },
             )?))),
+            Request::ShortsTemplates => Ok(Reply::ShortTemplates(
+                concat_host::shorts::templates::all(&self.dirs.config)
+                    .iter()
+                    .map(short_template_info)
+                    .collect(),
+            )),
+            Request::ShortsSaveTemplate {
+                path,
+                clip_id,
+                name,
+                hook_style,
+                hook_seconds,
+            } => Ok(Reply::ShortTemplate(self.shorts_save_template(
+                &path,
+                &clip_id,
+                &name,
+                hook_style,
+                hook_seconds,
+            )?)),
+            Request::ShortsHook {
+                path,
+                timeline_id,
+                text,
+                style,
+                seconds,
+            } => view(self.shorts_hook(
+                &path,
+                timeline_id.as_deref(),
+                &text,
+                style.unwrap_or_default(),
+                seconds,
+            )?),
             Request::ShortsWindow {
                 path,
                 clip_id,
@@ -561,9 +669,13 @@ impl Api {
                 name,
                 fills,
             } => view(self.instantiate(&template, &location, &name, fills)?),
-            Request::TemplateSave { path, name } => {
-                Ok(Reply::Template(self.save_template(&path, &name)?))
-            }
+            Request::TemplateSave {
+                path,
+                name,
+                fit_slots,
+            } => Ok(Reply::Template(
+                self.save_template(&path, &name, fit_slots)?,
+            )),
             Request::ExportRun { path, spec } => Ok(Reply::Started(self.export(&path, &spec)?)),
             Request::CaptionsTranscribe {
                 path,
@@ -896,6 +1008,7 @@ impl Api {
         &mut self,
         path: &str,
         name: &str,
+        fit_slots: bool,
     ) -> Result<concat_host::templates::TemplateInfo, ApiError> {
         let session = self.session(path)?;
         templates::save(
@@ -904,6 +1017,7 @@ impl Api {
             &session.frame(),
             session.path(),
             name,
+            fit_slots,
         )
         .map_err(ApiError::failed)
     }
@@ -1028,8 +1142,7 @@ impl Api {
             }
             None => {
                 let titles = self.title_clips(&document, width, height);
-                let mut request =
-                    export::request_for(&document, &project_dir, &host_spec, titles);
+                let mut request = export::request_for(&document, &project_dir, &host_spec, titles);
                 request.effect_time_offset = scope.origin();
                 request.width = width;
                 request.height = height;
@@ -1082,7 +1195,50 @@ impl Api {
             )));
         }
         self.jobs.running.push((started.job.clone(), ticket));
+        self.follow_short_export(&started.job, path, timeline);
         Ok(started)
+    }
+
+    /// Notes an export of `timeline` that is in the Shorts queue, so the
+    /// Short is marked exported once the job is seen to have written it.
+    fn follow_short_export(&mut self, job: &str, path: &str, timeline: Option<dm::SequenceId>) {
+        let Some(timeline) = timeline else {
+            return;
+        };
+        let queued = self.session(path).is_ok_and(|session| {
+            session
+                .document()
+                .view
+                .queue
+                .iter()
+                .any(|queued| queued.sequence == timeline)
+        });
+        if queued {
+            self.jobs
+                .shorts
+                .push((job.to_owned(), path.to_owned(), timeline));
+        }
+    }
+
+    /// Marks exported each queued Short whose export has written its file;
+    /// forgets those whose export ended any other way.
+    fn mark_short_exports(&mut self) {
+        let followed = std::mem::take(&mut self.jobs.shorts);
+        for (job, path, timeline) in followed {
+            match self.book.status(&job).map(|status| status.state) {
+                Some(JobState::Running) => self.jobs.shorts.push((job, path, timeline)),
+                Some(JobState::Done) => {
+                    let mark = self.session(&path).ok().and_then(|session| {
+                        concat_host::shorts::queue::exported(&session.document(), timeline)
+                    });
+                    if let Some(mark) = mark {
+                        // A Short deleted meanwhile has nothing to mark.
+                        let _ = self.apply_doc(&path, mark);
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 
     /// [`Request::ExportCancel`].
@@ -1110,28 +1266,12 @@ impl Api {
         clip_ids: &[String],
         spec: ShortsLayoutSpec,
     ) -> Result<ShortsApplied, ApiError> {
-        use concat_host::shorts::{self, DEFAULT_BLUR, Layout, Window};
+        use concat_host::shorts;
         let items = clip_ids
             .iter()
             .map(|text| clip_id(text))
             .collect::<Result<Vec<_>, _>>()?;
-        let layout = match spec {
-            ShortsLayoutSpec::Crop { x, y, zoom } => Layout::Crop(Window {
-                x: x.unwrap_or(0.5),
-                y: y.unwrap_or(0.5),
-                zoom: zoom.unwrap_or(1.0),
-            }),
-            ShortsLayoutSpec::FitBlur {
-                blur,
-                zoom,
-                shift_y,
-            } => Layout::FitBlur {
-                blur: blur.unwrap_or(DEFAULT_BLUR),
-                zoom: zoom.unwrap_or(1.0),
-                shift_y: shift_y.unwrap_or(0.0),
-            },
-            ShortsLayoutSpec::Off => Layout::Off,
-        };
+        let layout = layout_of(spec)?;
         let document = self.session(path)?.document();
         let applied = shorts::layout(document.tables(), &items, &layout);
         let skipped = applied
@@ -1166,9 +1306,28 @@ impl Api {
         (from, to): (f64, f64),
         (width, height): (Option<u32>, Option<u32>),
         name: Option<&str>,
-        layout: Option<ShortsLayoutSpec>,
+        look: ShortsLook<'_>,
     ) -> Result<ShortsApplied, ApiError> {
         use concat_host::shorts;
+        let ShortsLook {
+            layout,
+            template,
+            hook_text,
+            queue,
+        } = look;
+        let template = match template {
+            Some(_) if layout.is_some() => {
+                return Err(ApiError::invalid("Give a template or a layout, not both."));
+            }
+            Some(wanted) => Some(
+                shorts::templates::find(&self.dirs.config, wanted).ok_or_else(|| {
+                    ApiError::invalid(format!(
+                        "no Short template {wanted}; shorts.templates lists them"
+                    ))
+                })?,
+            ),
+            None => None,
+        };
         if !(from.is_finite() && to.is_finite()) || from < 0.0 || to <= from {
             return Err(ApiError::invalid(
                 "A Short runs from a time to a later one, both from zero on.",
@@ -1215,32 +1374,108 @@ impl Api {
             .map(|s| s.frame.clone())
             .ok_or_else(|| ApiError::invalid("no such timeline"))?;
         let frame = shorts::short_frame(&source, size).map_err(ApiError::invalid)?;
-        let command = shorts::create(model, sequence, start, end, frame, name);
-        let made = self.apply_doc(path, command)?;
-        let short_id = made
-            .created_id
-            .clone()
-            .ok_or_else(|| ApiError::failed("the Short was not made"))?;
-        let short = short_id
-            .parse::<dm::SequenceId>()
-            .map_err(|_| ApiError::failed("the Short's id did not read back"))?;
-        let document = self.session(path)?.document();
-        let pictures = shorts::pictures_of(document.tables(), short);
-        let layout = layout.unwrap_or(ShortsLayoutSpec::Crop {
-            x: None,
-            y: None,
-            zoom: None,
+        // Worked out whole before anything is made: one undo step, and a
+        // refused layout or hook leaves no half-made Short behind.
+        let styling = match &template {
+            Some(template) => shorts::Styling::Template(template),
+            None => shorts::Styling::Layout(layout_of(layout.unwrap_or(ShortsLayoutSpec::Crop {
+                x: None,
+                y: None,
+                zoom: None,
+            }))?),
+        };
+        let hook = hook_text.map(|text| shorts::HookAsk {
+            text,
+            style: None,
+            seconds: None,
         });
-        if pictures.is_empty() || layout == ShortsLayoutSpec::Off {
-            return Ok(ShortsApplied {
-                view: made,
-                skipped: Vec::new(),
-            });
-        }
-        let ids: Vec<String> = pictures.iter().map(ToString::to_string).collect();
-        let mut laid = self.shorts_layout(path, &ids, layout)?;
-        laid.view.created_id = Some(short_id);
-        Ok(laid)
+        let made = shorts::make(
+            &document,
+            sequence,
+            (start, end),
+            frame,
+            name,
+            styling,
+            hook,
+            if queue {
+                shorts::Placing::Queue
+            } else {
+                shorts::Placing::Show
+            },
+        )
+        .map_err(ApiError::invalid)?;
+        let skipped = made
+            .skipped
+            .iter()
+            .map(|(item, why)| SkippedClip {
+                clip_id: item.to_string(),
+                reason: why.to_string(),
+            })
+            .collect();
+        let mut view = self.apply_doc(path, made.command)?;
+        view.created_id = Some(made.short.to_string());
+        Ok(ShortsApplied { view, skipped })
+    }
+
+    /// [`Request::ShortsSaveTemplate`].
+    pub fn shorts_save_template(
+        &mut self,
+        path: &str,
+        clip_id: &str,
+        name: &str,
+        hook_style: Option<ShortsHookStyle>,
+        hook_seconds: Option<f64>,
+    ) -> Result<ShortTemplateInfo, ApiError> {
+        use concat_host::shorts::{self, templates};
+        let item = clip_id
+            .parse::<dm::ItemId>()
+            .map_err(|_| ApiError::invalid(format!("no clip {clip_id}")))?;
+        let hook = hook_style.map(|style| templates::HookPart {
+            style: hook_style_of(style),
+            seconds: hook_seconds
+                .filter(|s| s.is_finite() && *s > 0.0)
+                .unwrap_or(shorts::DEFAULT_HOOK_SECONDS),
+        });
+        let document = self.session(path)?.document();
+        let template =
+            templates::from_clip(document.tables(), item, name, hook).map_err(ApiError::invalid)?;
+        let saved = templates::save(&self.dirs.config, &template).map_err(ApiError::failed)?;
+        Ok(short_template_info(&saved))
+    }
+
+    /// [`Request::ShortsHook`]: a hook title at the timeline's start; the
+    /// view's `created_id` is the title.
+    pub fn shorts_hook(
+        &mut self,
+        path: &str,
+        timeline: Option<&str>,
+        text: &str,
+        style: ShortsHookStyle,
+        seconds: Option<f64>,
+    ) -> Result<EditorView, ApiError> {
+        use concat_host::shorts::{self, HookStyle};
+        let document = self.session(path)?.document();
+        let model = document.tables();
+        let sequence = match timeline {
+            Some(text) => text
+                .parse::<dm::SequenceId>()
+                .ok()
+                .filter(|id| model.sequences.contains(*id))
+                .ok_or_else(|| ApiError::invalid(format!("no timeline {text}")))?,
+            None => model
+                .view
+                .showing
+                .ok_or_else(|| ApiError::invalid("no timeline is showing"))?,
+        };
+        let style = match style {
+            ShortsHookStyle::Bold => HookStyle::Bold,
+            ShortsHookStyle::Plate => HookStyle::Plate,
+            ShortsHookStyle::Pop => HookStyle::Pop,
+            ShortsHookStyle::Classic => HookStyle::Classic,
+        };
+        let command =
+            shorts::hook(model, sequence, text, style, seconds).map_err(ApiError::invalid)?;
+        self.apply_doc(path, command)
     }
 
     /// [`Request::ShortsPan`]: the moves as keys, one undo step.
@@ -1344,18 +1579,32 @@ impl Api {
                 max_zoom,
                 ..ShortsWindowInfo::default()
             },
-            Read::FitBlur {
-                blur,
-                zoom,
+            Read::Fit {
+                fill,
+                size,
                 shift_y,
-            } => ShortsWindowInfo {
-                layout: "fitBlur".into(),
-                zoom: Some(zoom),
-                blur: Some(blur),
-                shift_y: Some(shift_y),
-                max_zoom,
-                ..ShortsWindowInfo::default()
-            },
+                edge,
+            } => {
+                let (kind, amount, colour) = match fill {
+                    shorts::Fill::Blur(amount) => (ShortsFill::Blur, Some(amount), None),
+                    shorts::Fill::Ambient(amount) => (ShortsFill::Ambient, Some(amount), None),
+                    shorts::Fill::Colour(colour) => {
+                        (ShortsFill::Colour, None, Some(wire::hex(colour)))
+                    }
+                };
+                ShortsWindowInfo {
+                    layout: "fit".into(),
+                    fill: Some(kind),
+                    amount,
+                    colour,
+                    size: Some(size),
+                    shift_y: Some(shift_y),
+                    edge_colour: edge.map(|edge| wire::hex(edge.color)),
+                    edge_width: edge.map(|edge| edge.width),
+                    max_zoom,
+                    ..ShortsWindowInfo::default()
+                }
+            }
             Read::Off => ShortsWindowInfo {
                 layout: "off".into(),
                 max_zoom,
@@ -1398,12 +1647,7 @@ impl Api {
 
     /// The timeline's titles painted for a `width` × `height` frame, as
     /// the stills that stand in for them.
-    fn title_clips(
-        &self,
-        document: &Document<Model>,
-        width: u32,
-        height: u32,
-    ) -> Vec<ExportClip> {
+    fn title_clips(&self, document: &Document<Model>, width: u32, height: u32) -> Vec<ExportClip> {
         self.titles
             .clips(document, width, height)
             .into_iter()
@@ -2372,6 +2616,8 @@ fn halt_error(halt: Halt, cancelled: &str) -> ApiError {
 struct Jobs {
     minted: u64,
     running: Vec<(String, concat_host::jobs::sched::Ticket)>,
+    /// Exports of queued Shorts, by job: the project and the Short.
+    shorts: Vec<(String, String, dm::SequenceId)>,
 }
 
 impl Jobs {
@@ -2982,6 +3228,66 @@ impl Drop for Api {
 }
 
 /// A frame size a caller may ask for, or why not.
+/// The vertical layout a [`ShortsLayoutSpec`] asks for, its defaults filled
+/// in; refused for a colour that does not read.
+fn layout_of(spec: ShortsLayoutSpec) -> Result<concat_host::shorts::Layout, ApiError> {
+    use concat_host::shorts::{self, DEFAULT_BLUR, Fill, Layout, Window};
+    Ok(match spec {
+        ShortsLayoutSpec::Crop { x, y, zoom } => Layout::Crop(Window {
+            x: x.unwrap_or(0.5),
+            y: y.unwrap_or(0.5),
+            zoom: zoom.unwrap_or(1.0),
+        }),
+        ShortsLayoutSpec::Fit {
+            fill,
+            amount,
+            colour,
+            size,
+            shift_y,
+            edge_colour,
+            edge_width,
+        } => {
+            let edge = match (edge_colour, edge_width) {
+                (None, None) => None,
+                (_, Some(width)) if width.is_nan() || width <= 0.0 => None,
+                (colour, width) => Some(concat_doc::model::Edge {
+                    color: match colour {
+                        Some(text) => wire::colour(&text).map_err(ApiError::invalid)?,
+                        None => shorts::DEFAULT_EDGE_COLOUR,
+                    },
+                    width: width.unwrap_or(shorts::DEFAULT_EDGE_WIDTH),
+                }),
+            };
+            let amount = amount.unwrap_or(DEFAULT_BLUR);
+            let fill = match fill.unwrap_or(ShortsFill::Blur) {
+                ShortsFill::Blur => Fill::Blur(amount),
+                ShortsFill::Ambient => Fill::Ambient(amount),
+                ShortsFill::Colour => Fill::Colour(match colour {
+                    Some(text) => wire::colour(&text).map_err(ApiError::invalid)?,
+                    None => concat_doc::model::Color::BLACK,
+                }),
+            };
+            Layout::Fit {
+                fill,
+                size: size.unwrap_or(1.0),
+                shift_y: shift_y.unwrap_or(0.0),
+                edge,
+            }
+        }
+        ShortsLayoutSpec::FitBlur {
+            blur,
+            zoom,
+            shift_y,
+        } => Layout::Fit {
+            fill: Fill::Blur(blur.unwrap_or(DEFAULT_BLUR)),
+            size: zoom.unwrap_or(1.0),
+            shift_y: shift_y.unwrap_or(0.0),
+            edge: None,
+        },
+        ShortsLayoutSpec::Off => Layout::Off,
+    })
+}
+
 fn checked_size(width: u32, height: u32) -> Result<(u32, u32), ApiError> {
     if width == 0 || height == 0 {
         return Err(ApiError::invalid("A frame needs a width and a height"));
@@ -3331,6 +3637,143 @@ mod tests {
         }
     }
 
+    /// A Short whose layout is refused is not made at all, so an agent's
+    /// retry does not leave "Short 1" behind and make "Short 2"; and a
+    /// hook is put on whatever the layout, `off` included.
+    #[test]
+    fn a_refused_short_leaves_nothing_and_a_hook_goes_on_any_layout() {
+        let (mut api, scratch, _) = api();
+        let (path, _) = portrait_with_gameplay(&mut api, &scratch);
+        let mut unread = still("/nowhere/unread.png");
+        unread.width = None;
+        unread.height = None;
+        let media_id = view(ok(api.dispatch(Request::EditApply {
+            path: path.clone(),
+            command: Box::new(Command::AddMedia { item: unread }),
+        })))
+        .created_id
+        .expect("minted");
+        ok(api.dispatch(Request::EditApply {
+            path: path.clone(),
+            command: Box::new(Command::AddClipAtFirstFree {
+                media_id,
+                start: 30.0,
+            }),
+        }));
+        let timelines =
+            |api: &mut Api| api.session(&path).expect("open").document().sequences.len();
+        let before = timelines(&mut api);
+        let create = |layout| Request::ShortsCreate {
+            path: path.clone(),
+            timeline_id: None,
+            from: 30.0,
+            to: 32.0,
+            width: None,
+            height: None,
+            name: None,
+            layout: Some(layout),
+            template: None,
+            hook_text: Some("look at this".into()),
+            queue: None,
+        };
+        let refused = err(api.dispatch(create(ShortsLayoutSpec::Crop {
+            x: None,
+            y: None,
+            zoom: None,
+        })));
+        assert!(refused.message.contains("size is not known"), "{refused}");
+        assert_eq!(timelines(&mut api), before, "no Short is left behind");
+        let made = match ok(api.dispatch(create(ShortsLayoutSpec::Off))) {
+            Reply::ShortsApplied(applied) => applied,
+            _ => panic!("not applied"),
+        };
+        assert_eq!(timelines(&mut api), before + 1);
+        let short: dm::SequenceId = made.view.created_id.unwrap().parse().unwrap();
+        let document = api.session(&path).expect("open").document();
+        let hooked = document.items.iter().any(|(_, item)| {
+            matches!(&item.content, dm::Content::Title(title) if title.content == "look at this")
+                && document
+                    .lanes
+                    .get(item.lane)
+                    .is_some_and(|lane| lane.sequence == short)
+        });
+        assert!(hooked, "the hook is on the Short");
+    }
+
+    #[test]
+    fn a_short_made_from_the_warzone_template_takes_its_look_and_hook() {
+        let (mut api, scratch, _) = api();
+        let (path, _) = portrait_with_gameplay(&mut api, &scratch);
+        let listed = match ok(api.dispatch(Request::ShortsTemplates)) {
+            Reply::ShortTemplates(list) => list,
+            _ => panic!("not a list"),
+        };
+        let warzone = listed.iter().find(|t| t.id == "warzone").expect("built in");
+        assert_eq!(warzone.hook_style, Some(ShortsHookStyle::Classic));
+        assert_eq!(warzone.edge_colour.as_deref(), Some("#ff5a1f"));
+        let made = match ok(api.dispatch(Request::ShortsCreate {
+            path: path.clone(),
+            timeline_id: None,
+            from: 0.0,
+            to: 5.0,
+            width: None,
+            height: None,
+            name: None,
+            layout: None,
+            template: Some("Warzone".into()),
+            hook_text: Some("bad timing...".into()),
+            queue: None,
+        })) {
+            Reply::ShortsApplied(applied) => applied,
+            _ => panic!("not applied"),
+        };
+        let short: dm::SequenceId = made.view.created_id.clone().unwrap().parse().unwrap();
+        let document = api.session(&path).expect("open").document();
+        let pictures = concat_host::shorts::pictures_of(document.tables(), short);
+        let first = document.items.get(pictures[0]).unwrap();
+        assert!((first.picture.scale.value - 1.8).abs() < 1e-9);
+        assert!(first.picture.edge.is_some());
+        assert!(
+            first
+                .effects
+                .iter()
+                .filter_map(dm::Entry::known)
+                .any(|effect| effect.package == "concat.dynamic-vibrance")
+        );
+        let titled = document.items.iter().any(|(_, item)| {
+            matches!(&item.content, dm::Content::Title(title) if title.content == "bad timing...")
+        });
+        assert!(titled, "the hook is on the Short");
+        let clip_id = pictures[0].to_string();
+        let saved = match ok(api.dispatch(Request::ShortsSaveTemplate {
+            path: path.clone(),
+            clip_id,
+            name: "Mine".into(),
+            hook_style: Some(ShortsHookStyle::Pop),
+            hook_seconds: None,
+        })) {
+            Reply::ShortTemplate(info) => info,
+            _ => panic!("not saved"),
+        };
+        assert_eq!(saved.id, "mine");
+        assert!(!saved.builtin);
+        assert_eq!(saved.looks, ["concat.dynamic-vibrance"]);
+        let unknown = err(api.dispatch(Request::ShortsCreate {
+            path,
+            timeline_id: None,
+            from: 0.0,
+            to: 5.0,
+            width: None,
+            height: None,
+            name: None,
+            layout: None,
+            template: Some("nope".into()),
+            hook_text: None,
+            queue: None,
+        }));
+        assert_eq!(unknown.code, ErrorCode::Invalid);
+    }
+
     #[test]
     fn a_short_is_made_from_a_stretch_and_laid_out_apart_from_the_edit() {
         let (mut api, scratch, _) = api();
@@ -3344,6 +3787,9 @@ mod tests {
             height: None,
             name: None,
             layout: None,
+            template: None,
+            hook_text: None,
+            queue: None,
         })) {
             Reply::ShortsApplied(applied) => applied,
             _ => panic!("not applied"),
@@ -3380,6 +3826,9 @@ mod tests {
             height: None,
             name: None,
             layout: None,
+            template: None,
+            hook_text: None,
+            queue: None,
         }));
         assert_eq!(past.code, ErrorCode::Refused);
         let unknown = err(api.dispatch(Request::ShortsCreate {
@@ -3391,6 +3840,9 @@ mod tests {
             height: None,
             name: None,
             layout: None,
+            template: None,
+            hook_text: None,
+            queue: None,
         }));
         assert_eq!(unknown.code, ErrorCode::Invalid);
     }
@@ -3415,6 +3867,105 @@ mod tests {
         assert!((info.y.unwrap() - 0.5).abs() < 1e-6);
         assert!((info.zoom.unwrap() - 1.0).abs() < 1e-6);
         assert!(info.max_zoom.unwrap() > 2.0);
+    }
+
+    #[test]
+    fn a_hook_is_a_title_at_the_start() {
+        let (mut api, scratch, _) = api();
+        let (path, _) = portrait_with_gameplay(&mut api, &scratch);
+        let request: Request = serde_json::from_value(json!({
+            "method": "shorts.hook",
+            "path": path,
+            "text": "He had no idea",
+            "style": "pop",
+        }))
+        .expect("reads");
+        let made = view(ok(api.dispatch(request)));
+        assert!(made.created_id.is_some());
+        let refused = err(api.dispatch(Request::ShortsHook {
+            path,
+            timeline_id: None,
+            text: "  ".into(),
+            style: None,
+            seconds: None,
+        }));
+        assert_eq!(refused.code, ErrorCode::Invalid);
+    }
+
+    #[test]
+    fn fit_takes_any_fill_and_size_and_reads_back() {
+        let (mut api, scratch, _) = api();
+        let (path, [a, _, _]) = portrait_with_gameplay(&mut api, &scratch);
+        let mut fit = |fill, colour: Option<&str>, size| {
+            ok(api.dispatch(Request::ShortsLayout {
+                path: path.clone(),
+                clip_ids: vec![a.clone()],
+                layout: ShortsLayoutSpec::Fit {
+                    fill: Some(fill),
+                    amount: Some(0.4),
+                    colour: colour.map(str::to_owned),
+                    size: Some(size),
+                    shift_y: Some(0.1),
+                    edge_colour: None,
+                    edge_width: None,
+                },
+            }));
+            window(&mut api, &path, &a, None)
+        };
+        let ambient = fit(ShortsFill::Ambient, None, 0.7);
+        assert_eq!(ambient.layout, "fit");
+        assert_eq!(ambient.fill, Some(ShortsFill::Ambient));
+        assert_eq!(ambient.amount, Some(0.4));
+        assert!((ambient.size.unwrap() - 0.7).abs() < 1e-9);
+        assert!((ambient.shift_y.unwrap() - 0.1).abs() < 1e-9);
+        let colour = fit(ShortsFill::Colour, Some("#1ea08c"), 0.5);
+        assert_eq!(colour.fill, Some(ShortsFill::Colour));
+        assert_eq!(colour.colour.as_deref(), Some("#1ea08c"));
+        assert_eq!(colour.amount, None);
+        ok(api.dispatch(Request::ShortsLayout {
+            path: path.clone(),
+            clip_ids: vec![a.clone()],
+            layout: ShortsLayoutSpec::Fit {
+                fill: Some(ShortsFill::Ambient),
+                amount: Some(0.15),
+                colour: None,
+                size: Some(1.8),
+                shift_y: None,
+                edge_colour: Some("#ff5a1f".into()),
+                edge_width: None,
+            },
+        }));
+        let edged = window(&mut api, &path, &a, None);
+        assert_eq!(edged.edge_colour.as_deref(), Some("#ff5a1f"));
+        assert_eq!(edged.edge_width, Some(0.003));
+        let refused = err(api.dispatch(Request::ShortsLayout {
+            path: path.clone(),
+            clip_ids: vec![a.clone()],
+            layout: ShortsLayoutSpec::Fit {
+                fill: Some(ShortsFill::Colour),
+                amount: None,
+                colour: Some("teal-ish".into()),
+                size: None,
+                shift_y: None,
+                edge_colour: None,
+                edge_width: None,
+            },
+        }));
+        assert_eq!(refused.code, ErrorCode::Invalid);
+        // The older name still lays out a blur.
+        ok(api.dispatch(Request::ShortsLayout {
+            path: path.clone(),
+            clip_ids: vec![a.clone()],
+            layout: ShortsLayoutSpec::FitBlur {
+                blur: None,
+                zoom: None,
+                shift_y: None,
+            },
+        }));
+        assert_eq!(
+            window(&mut api, &path, &a, None).fill,
+            Some(ShortsFill::Blur)
+        );
     }
 
     #[test]
@@ -3537,6 +4088,29 @@ mod tests {
                 },
             }
         );
+        let fit: Request = serde_json::from_value(json!({
+            "method": "shorts.layout",
+            "path": "/p",
+            "clipIds": ["a"],
+            "layout": { "kind": "fit", "fill": "ambient", "size": 0.7, "shiftY": 0.1 },
+        }))
+        .expect("reads");
+        assert_eq!(
+            fit,
+            Request::ShortsLayout {
+                path: "/p".into(),
+                clip_ids: vec!["a".into()],
+                layout: ShortsLayoutSpec::Fit {
+                    fill: Some(ShortsFill::Ambient),
+                    amount: None,
+                    colour: None,
+                    size: Some(0.7),
+                    shift_y: Some(0.1),
+                    edge_colour: None,
+                    edge_width: None,
+                },
+            }
+        );
         let pan: Request = serde_json::from_value(json!({
             "method": "shorts.pan",
             "path": "/p",
@@ -3561,6 +4135,8 @@ mod tests {
                 to: 40.0,
                 timeline_id: Some(_),
                 layout: Some(ShortsLayoutSpec::Crop { .. }),
+                template: None,
+                hook_text: None,
                 ..
             }
         ));
@@ -4723,5 +5299,110 @@ mod tests {
             "{}",
             refused.message
         );
+    }
+
+    // ----- The Shorts queue -----
+
+    /// A Short of the first five seconds made into the queue: the reply
+    /// and the new timeline.
+    fn queued_short(api: &mut Api, path: &str) -> (EditorView, dm::SequenceId) {
+        let made = match ok(api.dispatch(Request::ShortsCreate {
+            path: path.to_owned(),
+            timeline_id: None,
+            from: 0.0,
+            to: 5.0,
+            width: None,
+            height: None,
+            name: None,
+            layout: None,
+            template: Some("warzone".into()),
+            hook_text: Some("bad timing...".into()),
+            queue: Some(true),
+        })) {
+            Reply::ShortsApplied(applied) => applied,
+            _ => panic!("not applied"),
+        };
+        let short = made.view.created_id.clone().unwrap().parse().unwrap();
+        (made.view, short)
+    }
+
+    #[test]
+    fn shorts_create_can_queue_without_showing() {
+        let (mut api, scratch, _) = api();
+        let (path, _) = portrait_with_gameplay(&mut api, &scratch);
+        let edit = api.session(&path).unwrap().document().view.showing;
+        let (view, short) = queued_short(&mut api, &path);
+        let queue = &view.project["view"]["queue"];
+        assert_eq!(queue[0]["timeline"], short.to_string(), "{queue}");
+        assert_eq!(queue[0]["status"], "todo");
+        assert_eq!(queue[0]["template"], "warzone");
+        let document = api.session(&path).unwrap().document();
+        assert_eq!(document.view.showing, edit, "the edit still shows");
+        assert!(!document.view.tabs.contains(&short), "no tab opens");
+    }
+
+    #[test]
+    fn set_short_status_through_edit_apply_is_no_undo_step() {
+        let (mut api, scratch, _) = api();
+        let (path, _) = portrait_with_gameplay(&mut api, &scratch);
+        let (_, short) = queued_short(&mut api, &path);
+        let set = view(ok(api.dispatch(Request::EditApply {
+            path: path.clone(),
+            command: Box::new(Command::SetShortStatus {
+                timeline_id: short.to_string(),
+                status: crate::wire::QueueStatus::Ready,
+            }),
+        })));
+        assert_eq!(set.project["view"]["queue"][0]["status"], "ready");
+        // The one undo takes the Short away, not the status.
+        ok(api.dispatch(Request::EditUndo { path: path.clone() }));
+        let document = api.session(&path).unwrap().document();
+        assert!(
+            document.sequences.get(short).is_none(),
+            "undo made the Short"
+        );
+        assert!(document.view.queue.is_empty());
+        let refused = err(api.dispatch(Request::EditApply {
+            path: path.clone(),
+            command: Box::new(Command::SetShortStatus {
+                timeline_id: short.to_string(),
+                status: crate::wire::QueueStatus::Ready,
+            }),
+        }));
+        assert!(
+            refused.message.contains("not in the Shorts queue"),
+            "{}",
+            refused.message
+        );
+    }
+
+    #[test]
+    fn an_export_of_a_queued_short_marks_it_exported() {
+        let (mut api, scratch, _) = api();
+        let (path, _) = portrait_with_gameplay(&mut api, &scratch);
+        let (_, short) = queued_short(&mut api, &path);
+        let output = scratch
+            .path()
+            .join("Short 1.mp4")
+            .to_string_lossy()
+            .into_owned();
+        // As an export of the Short does: booked, followed, then done.
+        api.book.start(
+            JobStatus::running("j7", &path, &output),
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        );
+        api.follow_short_export("j7", &path, Some(short));
+        let status = |api: &mut Api| api.session(&path).unwrap().document().view.queue[0].status;
+        api.job_status("j7").unwrap();
+        assert_eq!(status(&mut api), dm::QueueStatus::ToDo, "still running");
+        api.book.record(&Event::ExportDone {
+            job: "j7".into(),
+            path: path.clone(),
+            output,
+            width: 1080,
+            height: 1920,
+        });
+        api.job_status("j7").unwrap();
+        assert_eq!(status(&mut api), dm::QueueStatus::Exported);
     }
 }

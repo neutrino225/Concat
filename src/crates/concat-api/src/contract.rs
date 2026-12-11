@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 use crate::message::{
     API_VERSION, ApiError, CaptionInfo, CaptionStyleInfo, CaptionsEdited, ClipBounds, Done,
     ErrorCode, Event, JobStatus, ModelsInfo, PackageInfo, PeaksInfo, Picture, Request, ShapeCard,
-    ShortsApplied, ShortsWindowInfo, Started, VersionInfo, Written,
+    ShortTemplateInfo, ShortsApplied, ShortsWindowInfo, Started, VersionInfo, Written,
 };
 
 /// Where the published document lives: the website (ConcatApp/website)
@@ -103,8 +103,10 @@ fn reply_schema(method: &str, generator: &mut SchemaGenerator) -> Option<Value> 
         "captions.list" => of::<Vec<CaptionInfo>>(generator),
         "captions.edit" => of::<CaptionsEdited>(generator),
         "clips.bounds" => of::<Vec<ClipBounds>>(generator),
-        "shorts.layout" => of::<ShortsApplied>(generator),
-        "shorts.pan" => of::<EditorView>(generator),
+        "shorts.layout" | "shorts.create" => of::<ShortsApplied>(generator),
+        "shorts.templates" => of::<Vec<ShortTemplateInfo>>(generator),
+        "shorts.saveTemplate" => of::<ShortTemplateInfo>(generator),
+        "shorts.pan" | "shorts.hook" => of::<EditorView>(generator),
         "shorts.window" => of::<ShortsWindowInfo>(generator),
         "media.filmstrip" => of::<Picture>(generator),
         "media.peaks" => of::<PeaksInfo>(generator),

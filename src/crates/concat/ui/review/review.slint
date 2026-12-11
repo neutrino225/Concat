@@ -1,0 +1,337 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Jareer Abdullah and Concat contributors
+
+// The Shorts review screen: the queue down the left, the Short on screen
+// in the middle with its own transport, and what can be changed about it
+// on the right - trim, template, layout, hook - then where it goes next:
+// the full editor, ready, deleted, exported. It reads the Editor global, as
+// the workspace's views do.
+
+import { Editor } from "../editor.slint";
+import { I18n } from "../i18n.slint";
+import { Theme } from "../theme/theme.slint";
+import { Glyph, Icon } from "../primitives/primitives.slint";
+import { Button, Field } from "../primitives/modal.slint";
+import { SegmentedControl } from "../primitives/segmented-control.slint";
+import { Select } from "../primitives/select.slint";
+import { PreviewPane } from "../workspace/preview-pane.slint";
+import { Shorts } from "../inspector/shorts-panel.slint";
+import { ShortRowData } from "../timeline/model.slint";
+
+/// One Short in the strip down the left; the one on screen is outlined.
+component QueueItem inherits Rectangle {
+    in property <ShortRowData> data;
+    in property <bool> current;
+    callback clicked();
+
+    height: 46px;
+    border-radius: Theme.r-sm;
+    border-width: root.current ? 1px : 0px;
+    border-color: Theme.accent;
+    background: root.current ? Theme.field-active : touch.has-hover ? Theme.field : Colors.transparent;
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 6px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            Text {
+                text: root.data.name;
+                color: Theme.fg;
+                font-size: Theme.fs-sm;
+                overflow: elide;
+            }
+            Text {
+                text: root.data.status == 0 ? I18n.t("shorts.statusToDo") + " · " + root.data.length
+                    : root.data.status == 1 ? I18n.t("shorts.statusReady") + " · " + root.data.length
+                    : I18n.t("shorts.statusExported") + " · " + root.data.length;
+                color: root.data.status == 1 ? Theme.accent : Theme.fg-dim;
+                font-size: Theme.fs-xs;
+                overflow: elide;
+            }
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+/// A small heading over a group of controls.
+component Heading inherits Text {
+    color: Theme.fg;
+    font-weight: 600;
+    font-size: Theme.fs-sm;
+}
+
+/// A label and two buttons that move one end of the Short by half a second.
+component Nudge inherits HorizontalLayout {
+    in property <string> label;
+    callback moved(by: float);
+    spacing: 6px;
+    Text {
+        horizontal-stretch: 1;
+        text: root.label;
+        color: Theme.fg-muted;
+        font-size: Theme.fs-sm;
+        vertical-alignment: center;
+    }
+    Button {
+        label: "−0.5 s";
+        clicked => { root.moved(-0.5); }
+    }
+    Button {
+        label: "+0.5 s";
+        clicked => { root.moved(0.5); }
+    }
+}
+
+export component ShortsReview inherits Rectangle {
+    background: Theme.well;
+
+    // The hook as it is being typed, styled and timed: written to the
+    // Short only on Apply, and taken again from it whenever another
+    // Short comes on screen.
+    property <string> hook-text: Editor.review.hook-text;
+    property <int> hook-style: Editor.review.hook-style;
+    property <float> hook-seconds: Editor.review.hook-seconds;
+    property <string> on-screen: Editor.review.id;
+    changed on-screen => {
+        root.hook-text = Editor.review.hook-text;
+        root.hook-style = Editor.review.hook-style;
+        root.hook-seconds = Editor.review.hook-seconds;
+    }
+
+    VerticalLayout {
+        // ── the top bar ──
+        Rectangle {
+            height: 44px;
+            background: Theme.panel;
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                spacing: 10px;
+                alignment: stretch;
+                VerticalLayout {
+                    alignment: center;
+                    Button {
+                        label: Editor.review.back;
+                        glyph: Glyph.chevron-left;
+                        ghost: true;
+                        clicked => { Editor.review-back(); }
+                    }
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    text: I18n.t("review.title") + " · " + Editor.review.position;
+                    color: Theme.fg;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    horizontal-alignment: center;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Button {
+                        label: I18n.t("shorts.exportAllReady");
+                        glyph: Glyph.export;
+                        clicked => { Editor.shorts-export-ready(); }
+                    }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            vertical-stretch: 1;
+
+            // ── the queue ──
+            Rectangle {
+                width: 220px;
+                background: Theme.panel;
+                Flickable {
+                    content-height: list.preferred-height;
+                    list := VerticalLayout {
+                        padding: 8px;
+                        spacing: 4px;
+                        alignment: start;
+                        for row in Editor.shorts-queue: QueueItem {
+                            data: row;
+                            current: row.id == Editor.review.id;
+                            clicked => { Editor.short-review(row.id); }
+                        }
+                    }
+                }
+            }
+
+            // ── the Short ──
+            VerticalLayout {
+                horizontal-stretch: 1;
+                padding: 8px;
+                spacing: 8px;
+                // Placed, not laid out, as a seat places it: the pane
+                // sizes its own insides from its width.
+                stage := Rectangle {
+                    vertical-stretch: 1;
+                    PreviewPane {
+                    x: 0;
+                    y: 0;
+                    width: stage.width;
+                    height: stage.height;
+                    output-width: Editor.output-width;
+                    output-height: Editor.output-height;
+                    frame-rate: Editor.frame-rate;
+                    ratio-index: Editor.ratio-index;
+                    quality-index: Editor.quality-index;
+                    playhead: Editor.playhead;
+                    duration: Editor.preview-duration;
+                    playhead-free: Editor.playhead-free;
+                    playing: Editor.playing;
+                    has-picture: Editor.has-picture;
+                    clip-name: Editor.preview-clip-name;
+                    frame: Editor.preview-frame;
+                    see-through: Editor.see-through;
+                    stage-items: [];
+                    stage-guides: [];
+                    play-toggled => { Editor.play-toggled(); }
+                    seek(seconds) => { Editor.seek(seconds); }
+                    step(frames) => { Editor.step-frames(frames); }
+                    ratio-changed(index) => { Editor.ratio-changed(index); }
+                    quality-changed(index) => { Editor.quality-changed(index); }
+                    }
+                }
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 8px;
+                    Button {
+                        label: I18n.t("review.prev");
+                        glyph: Glyph.chevron-left;
+                        enabled: Editor.review.has-prev;
+                        clicked => { Editor.review-step(-1); }
+                    }
+                    Button {
+                        label: I18n.t("review.next");
+                        glyph: Glyph.chevron-right;
+                        enabled: Editor.review.has-next;
+                        clicked => { Editor.review-step(1); }
+                    }
+                }
+            }
+
+            // ── what can be changed ──
+            Rectangle {
+                width: 300px;
+                background: Theme.panel;
+                Flickable {
+                    content-height: controls.preferred-height;
+                    controls := VerticalLayout {
+                        padding: 12px;
+                        spacing: 8px;
+                        alignment: start;
+
+                        Text {
+                            text: Editor.review.name + " · " + Editor.review.length;
+                            color: Theme.fg;
+                            font-size: Theme.fs;
+                            overflow: elide;
+                        }
+
+                        Heading { text: I18n.t("review.trim"); }
+                        Nudge {
+                            label: I18n.t("review.start");
+                            moved(by) => { Editor.review-trim(by, 0); }
+                        }
+                        Nudge {
+                            label: I18n.t("review.end");
+                            moved(by) => { Editor.review-trim(0, by); }
+                        }
+
+                        Heading { text: I18n.t("shorts.template"); }
+                        Select {
+                            options: Shorts.templates;
+                            property <int> shown: Editor.review.template;
+                            current: self.shown;
+                            changed shown => { self.current = self.shown; }
+                            changed(index) => { Editor.review-template(index); }
+                        }
+
+                        Heading { text: I18n.t("review.layout"); }
+                        SegmentedControl {
+                            options: [I18n.t("shorts.off"), I18n.t("shorts.crop"), I18n.t("shorts.fit")];
+                            property <int> shown: Editor.review.layout;
+                            current: self.shown;
+                            changed shown => { self.current = self.shown; }
+                            changed(index) => { Editor.review-layout(index); }
+                        }
+
+                        Heading { text: I18n.t("shorts.hook"); }
+                        Field {
+                            value: root.hook-text;
+                            placeholder: I18n.t("shorts.hookPlaceholder");
+                            edited(text) => { root.hook-text = text; }
+                        }
+                        SegmentedControl {
+                            options: [
+                                I18n.t("shorts.hookBold"),
+                                I18n.t("shorts.hookPlate"),
+                                I18n.t("shorts.hookPop"),
+                                I18n.t("shorts.hookClassic"),
+                            ];
+                            property <int> shown: root.hook-style;
+                            current: self.shown;
+                            changed shown => { self.current = self.shown; }
+                            changed(index) => { root.hook-style = index; }
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Text {
+                                horizontal-stretch: 1;
+                                text: I18n.t("shorts.hookSeconds") + " " + round(root.hook-seconds * 10) / 10 + " s";
+                                color: Theme.fg-muted;
+                                font-size: Theme.fs-sm;
+                                vertical-alignment: center;
+                            }
+                            Button {
+                                label: "−0.5 s";
+                                clicked => { root.hook-seconds = max(0.5, root.hook-seconds - 0.5); }
+                            }
+                            Button {
+                                label: "+0.5 s";
+                                clicked => { root.hook-seconds = root.hook-seconds + 0.5; }
+                            }
+                        }
+                        Button {
+                            label: I18n.t("review.applyHook");
+                            clicked => { Editor.review-hook(root.hook-text, root.hook-style, root.hook-seconds); }
+                        }
+
+                        Rectangle { height: 6px; }
+
+                        Button {
+                            label: Editor.review.status == 1 ? I18n.t("review.markToDo") : I18n.t("review.markReady");
+                            glyph: Glyph.check;
+                            clicked => { Editor.review-mark-ready(); }
+                        }
+                        Button {
+                            label: I18n.t("review.export");
+                            glyph: Glyph.export;
+                            primary: true;
+                            clicked => { Editor.review-export(); }
+                        }
+                        Button {
+                            label: I18n.t("review.openInEditor");
+                            clicked => { Editor.review-open-in-editor(); }
+                        }
+                        Button {
+                            label: I18n.t("review.delete");
+                            glyph: Glyph.trash;
+                            danger: true;
+                            clicked => { Editor.review-delete(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

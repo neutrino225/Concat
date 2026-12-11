@@ -8,6 +8,8 @@
 //! undo all the way gives back the empty document, and redo all the way
 //! the last one.
 
+mod runs;
+
 use concat_doc::commands::{
     ClipMove, Command, CommandError, Cue, Edge, KeyProperty, run, speed_from_decimal, speed_graph,
 };
@@ -280,7 +282,7 @@ fn without_view(model: &Model) -> Model {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 200, ..ProptestConfig::default() })]
+    #![proptest_config(ProptestConfig { cases: runs::cases(200), ..ProptestConfig::default() })]
 
     #[test]
     fn any_run_of_commands_keeps_the_rules_and_undoes_to_nothing(ops in prop::collection::vec(op(), 1..60)) {

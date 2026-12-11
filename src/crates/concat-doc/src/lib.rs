@@ -129,6 +129,23 @@ pub mod save;
 pub mod table;
 pub mod time;
 
+/// How many cases a randomised test runs: `full` in CI or with
+/// `CONCAT_FULL_TESTS` set, a tenth of it otherwise; `PROPTEST_CASES`,
+/// when set, everywhere. The integration tests' twin is `tests/runs`.
+#[cfg(test)]
+fn test_cases(full: u32) -> u32 {
+    if let Some(count) = std::env::var("PROPTEST_CASES")
+        .ok()
+        .and_then(|n| n.parse().ok())
+    {
+        return count;
+    }
+    if std::env::var_os("CI").is_some() || std::env::var_os("CONCAT_FULL_TESTS").is_some() {
+        return full;
+    }
+    (full / 10).clamp(full.min(16), full)
+}
+
 pub use document::{
     ChangePart, ChangeSet, Changed, Commit, Document, Draft, Origin, PATH_BYTES, Rejected,
     Revision, Schema, StalePlan, Weigh,

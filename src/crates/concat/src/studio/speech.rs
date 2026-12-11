@@ -232,7 +232,9 @@ impl Studio {
         self.notify(&tf("studio.importedLutsFindThem", &[&imported]), false);
     }
 
-    pub fn save_template(&mut self) {
+    /// Save as template; with `fit_slots`, each slot takes the length of
+    /// the file put in it and what follows moves with it.
+    pub fn save_template(&mut self, fit_slots: bool) {
         let Some(session) = self.session.as_ref() else {
             return;
         };
@@ -242,7 +244,7 @@ impl Studio {
         let name = format!("{} template", self.project_name);
         let config = self.host.dirs.config.clone();
         spawn_long(
-            move || templates::save(&config, &document, &settings, &path, &name),
+            move || templates::save(&config, &document, &settings, &path, &name, fit_slots),
             |studio, _, _, result| match result {
                 Ok(info) => {
                     studio.notify(&tf("studio.savedTemplate", &[&info.name]), false);

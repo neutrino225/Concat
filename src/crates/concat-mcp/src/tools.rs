@@ -354,7 +354,7 @@ pub fn catalogue() -> Vec<Tool> {
         command(
             "timeline_background",
             "Set the background",
-            "Sets what shows behind pictures that do not cover the frame, on a whole timeline (`timelineId` from `timeline_read`): `{\"kind\": \"none\"}` (black), `{\"kind\": \"blur\", \"amount\": 0-1}` (the clip itself, enlarged and blurred), `{\"kind\": \"color\", \"color\": \"#rrggbb\"}` or `{\"kind\": \"image\", \"mediaId\": ...}`. One clip's own background is `clip_update`'s `background`.",
+            "Sets what shows behind pictures that do not cover the frame, on a whole timeline (`timelineId` from `timeline_read`): `{\"kind\": \"none\"}` (black), `{\"kind\": \"blur\", \"amount\": 0-1}` (the clip itself, enlarged and blurred), `{\"kind\": \"ambient\", \"amount\": 0-1}` (blurred wider, darker and richer, the picture glowing into the frame), `{\"kind\": \"color\", \"color\": \"#rrggbb\"}` or `{\"kind\": \"image\", \"mediaId\": ...}`. One clip's own background is `clip_update`'s `background`.",
             "setTimelineBackground",
         ),
         command(
@@ -459,7 +459,7 @@ pub fn catalogue() -> Vec<Tool> {
         method(
             "shorts_layout",
             "Vertical layout",
-            "Lays landscape clips out for a vertical (9:16) Short, as one undo step. `crop` fills the frame with a window of the picture: `x`, `y` its centre as shares of the picture as cropped and flipped (0 to 1), `zoom` 1 and up. `fitBlur` shows the whole picture over its blurred copy. `off` puts it back. A window past the picture's edge is held at it; `shorts_window` reads what shows. Non-pictures are skipped and listed.",
+            "Lays landscape clips out for a vertical (9:16) Short, as one undo step. `crop` fills the frame with a window of the picture: `x`, `y` its centre as shares of the picture as cropped and flipped (0 to 1), `zoom` 1 and up. `fit` sizes the picture (`size` 0.5 to 8, 1 the whole picture across the frame) and moves it (`shiftY`, above 0 lowers it to leave room for a hook) over a `fill`: `blur` (default), `ambient` (a darker, richer glow) or `colour` (`colour` `#rrggbb`), `amount` 0 to 1 for blur and ambient; `edgeColour` (`#rrggbb`) and `edgeWidth` (a share of the frame's height, 0.003 by default, up to 0.05) draw a line round the picture. `off` puts it back. A window past the picture's edge is held at it; `shorts_window` reads what shows. Non-pictures are skipped and listed.",
             "shorts.layout",
             Summary,
         )
@@ -474,14 +474,36 @@ pub fn catalogue() -> Vec<Tool> {
         method(
             "shorts_create",
             "Make a Short",
-            "Copies the stretch `from` to `to` (seconds) of a timeline (`timelineId`, else the one showing) into a new vertical timeline of its own, 1080x1920 unless `width`/`height` say otherwise, named `name` or the next \"Short N\", and lays its picture clips out (`layout` as for `shorts_layout`; a centred crop when unsaid). The edit itself is not touched. Returns the new timeline as `createdId`: pan its clips with `shorts_pan`, then render just the Short with `export_start` and `timeline` set to it. Two undo steps: the copy, then the layout.",
+            "Copies the stretch `from` to `to` (seconds) of a timeline (`timelineId`, else the one showing) into a new vertical timeline of its own, 1080x1920 unless `width`/`height` say otherwise, named `name` or the next \"Short N\", and lays its picture clips out (`layout` as for `shorts_layout`; a centred crop when unsaid), or puts a Short template on it instead (`template`, an id or name from `shorts_templates`, e.g. \"warzone\": its layout, colour looks and hook style at once). `hookText` adds a hook in the template's style (bold without one). The edit itself is not touched. Returns the new timeline as `createdId`: pan its clips with `shorts_pan`, then render just the Short with `export_start` and `timeline` set to it. One undo step, and nothing is made when the layout or hook is refused (a crop of a clip whose size was never read, say). `hookText` is honoured with any layout, `off` included. `queue`: true makes it into the Shorts queue without showing it.",
             "shorts.create",
+            Summary,
+        ),
+        method(
+            "shorts_templates",
+            "List Short templates",
+            "The Short templates `shorts_create` takes by `template`: each one's `id`, `name`, whether it is `builtin`, its `layout` (with `fill`, `size` and `edgeColour` for fit), its `hookStyle` and the effect packages (`looks`) it adds. Built in: Warzone (gameplay zoomed 1.8x across the middle over a dark glow, an orange line round it, a hook in the casing typed, Dynamic Vibrance), Gameplay, Cinematic and Full frame.",
+            "shorts.templates",
+            Raw,
+        )
+        .reading(),
+        method(
+            "shorts_save_template",
+            "Save a Short template",
+            "Saves a Short template named `name` from how clip `clipId` is laid out now and the effects on it, with `hookStyle` (`bold`, `plate`, `pop` or `classic`) and `hookSeconds` for its hook. One of the same name is replaced; one named as a built-in stands in its place.",
+            "shorts.saveTemplate",
+            Raw,
+        ),
+        method(
+            "shorts_hook",
+            "Add a hook title",
+            "Puts a hook on a timeline (`timelineId`, else the one showing): `text` as a big title from its very start for `seconds` (default 3, no longer than the timeline), above everything. `style`: `bold` (white capitals, black outline; default), `plate` (black on a yellow plate) `pop` (yellow capitals, thick outline) or `classic` (white Anton with an outline, in the casing typed). It sits in the room above the picture when `shorts_layout`'s `fit` leaves some (a `size` under 1, or a `shiftY` above 0), and high in the frame otherwise. Returns the title as `createdId`; restyle or move it with `clip_update` and the title tools. One undo step.",
+            "shorts.hook",
             Summary,
         ),
         method(
             "shorts_window",
             "Read a vertical layout",
-            "The layout a clip shows at `time` (timeline seconds): crop, fitBlur, off or custom, with the crop window's `x`, `y`, `zoom` and `maxZoom`.",
+            "The layout a clip shows at `time` (timeline seconds): crop (with the window's `x`, `y`, `zoom` and `maxZoom`), fit (with `fill`, `amount` or `colour`, `size` and `shiftY`), off or custom.",
             "shorts.window",
             Raw,
         )
@@ -1174,6 +1196,15 @@ mod tests {
             (
                 "shorts_create",
                 json!({ "path": "/tmp/Cut", "from": 12.0, "to": 40.0, "layout": { "kind": "crop", "x": 0.6 } }),
+            ),
+            (
+                "shorts_hook",
+                json!({ "path": "/tmp/Cut", "text": "He had no idea", "style": "pop", "seconds": 3.0 }),
+            ),
+            ("shorts_templates", json!({})),
+            (
+                "shorts_save_template",
+                json!({ "path": "/tmp/Cut", "clipId": "c1", "name": "Mine", "hookStyle": "classic" }),
             ),
             (
                 "shorts_window",

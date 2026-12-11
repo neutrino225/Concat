@@ -490,7 +490,7 @@ fn an_agent_makes_a_short_and_exports_only_it() {
 
     let made = agent.tool(
         "shorts_create",
-        json!({ "path": path, "from": 1.0, "to": 3.0, "width": 180, "height": 320 }),
+        json!({ "path": path, "from": 1.0, "to": 3.0, "width": 180, "height": 320, "queue": true }),
     );
     let short = made["structuredContent"]["createdId"].clone();
     assert!(short.is_string(), "{made}");
@@ -501,10 +501,7 @@ fn an_agent_makes_a_short_and_exports_only_it() {
         json!({ "path": path, "output": output, "preset": "ultrafast", "timeline": short }),
     );
     let job = started["structuredContent"]["job"].clone();
-    let waited = agent.tool(
-        "export_wait",
-        json!({ "job": job, "timeoutSeconds": 120 }),
-    );
+    let waited = agent.tool("export_wait", json!({ "job": job, "timeoutSeconds": 120 }));
     let status = &waited["structuredContent"];
     assert_ne!(status["state"], "running", "{waited}");
     // As for the headless export above: a runner with no encoder fails the
@@ -516,6 +513,11 @@ fn an_agent_makes_a_short_and_exports_only_it() {
             (Some(180), Some(320)),
             "the Short's own upright frame: {status}"
         );
+        // A queued Short whose export wrote its file is marked exported.
+        let read = agent.tool("project_get", json!({ "path": path }));
+        let queue = &read["structuredContent"]["project"]["view"]["queue"];
+        assert_eq!(queue[0]["timeline"], short, "{read}");
+        assert_eq!(queue[0]["status"], "exported", "{queue}");
     }
     agent.end();
 }

@@ -74,6 +74,14 @@ Run these before opening a PR:
 cd src && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 ```
 
+Day to day, `cargo t` and `cargo lint` (aliases in `src/.cargo/config.toml`)
+run the same checks over every crate but the window's, whose Slint build is
+most of the time; add `cargo t-app` and `cargo lint-app` when the window's
+own code changed. On a machine of your own the randomised tests run a tenth
+of their cases and the GPU suites that draw every package are skipped; CI
+runs them in full. Set `CONCAT_FULL_TESTS=1` and `CONCAT_HEAVY_GPU=1` to run
+them locally, `CONCAT_HEAVY_GPU` after touching a package or a shader.
+
 If you added or changed text the interface shows, also run
 `python3 scripts/locales.py` so the string inventory follows; CI checks it.
 Translations live in one JSON file per language; see

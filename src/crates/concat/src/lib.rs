@@ -602,6 +602,7 @@ fn start(project: Option<std::path::PathBuf>, smoke: Smoke) -> Result<(), slint:
         let editor = app.global::<Editor>();
         let models = &shell.models;
         editor.set_timeline_tabs(ModelRc::from(models.tabs.clone()));
+        editor.set_shorts_queue(ModelRc::from(models.shorts.clone()));
         editor.set_tracks(ModelRc::from(models.tracks.clone()));
         editor.set_clips(ModelRc::from(models.clips.clone()));
         editor.set_stage_items(ModelRc::from(models.stage.clone()));
@@ -1214,8 +1215,8 @@ fn start(project: Option<std::path::PathBuf>, smoke: Smoke) -> Result<(), slint:
     editor.on_library_apply_transition(on_window!(|state, id: SharedString| {
         state.apply_transition(id.as_str());
     }));
-    editor.on_library_save_template(on_window!(|state| {
-        state.save_template();
+    editor.on_library_save_template(on_window!(|state, fit: bool| {
+        state.save_template(fit);
     }));
     editor.on_library_use_template(on_window!(|state, path: SharedString| {
         state.use_template(path.as_str());
@@ -1270,7 +1271,49 @@ fn start(project: Option<std::path::PathBuf>, smoke: Smoke) -> Result<(), slint:
             return;
         };
         state.selection.clear();
-        state.apply(Command::RemoveTimeline { sequence });
+        // A Short in the queue only leaves the tab row; the queue keeps it.
+        let close = state.close_tab_command(sequence);
+        state.apply(close);
+    }));
+
+    // ── the Shorts queue and its review screen ──
+    editor.on_short_review(on_window!(|state, id: SharedString| {
+        state.review_open(&id);
+    }));
+    editor.on_review_back(on_window!(|state| {
+        state.review_back();
+    }));
+    editor.on_review_step(on_window!(|state, by: i32| {
+        state.review_step(by);
+    }));
+    editor.on_review_open_in_editor(on_window!(|state| {
+        state.review_open_in_editor();
+    }));
+    editor.on_review_mark_ready(on_window!(|state| {
+        state.review_mark_ready();
+    }));
+    editor.on_review_delete(on_window!(|state| {
+        state.ask_review_delete();
+    }));
+    editor.on_review_template(on_window!(|state, index: i32| {
+        state.review_template(index);
+    }));
+    editor.on_review_layout(on_window!(|state, index: i32| {
+        state.review_layout(index);
+    }));
+    editor.on_review_hook(on_window!(
+        |state, text: SharedString, style: i32, seconds: f32| {
+            state.review_hook(&text, style, seconds);
+        }
+    ));
+    editor.on_review_trim(on_window!(|state, head: f32, tail: f32| {
+        state.review_trim(head, tail);
+    }));
+    editor.on_review_export(on_window!(|state| {
+        state.review_export();
+    }));
+    editor.on_shorts_export_ready(on_window!(|state| {
+        state.shorts_export_ready();
     }));
 
     // ── the tray ──
@@ -1516,9 +1559,53 @@ fn start(project: Option<std::path::PathBuf>, smoke: Smoke) -> Result<(), slint:
         shorts.on_apply_to_lane(on_lanes!(|state| {
             state.shorts_apply_to_lane();
         }));
-        shorts.on_set_blur(on_lanes!(|state, blur: f32, zoom: f32, shift: f32| {
-            state.shorts_set_blur(blur, zoom, shift);
+        shorts.on_set_fit(on_lanes!(
+            |state,
+             fill: i32,
+             amount: f32,
+             colour: slint::Color,
+             size: f32,
+             shift: f32,
+             edge: bool,
+             edge_colour: slint::Color,
+             edge_width: f32| {
+                state.shorts_set_fit(studio::FitKnobs {
+                    fill,
+                    amount,
+                    colour,
+                    size,
+                    shift,
+                    edge,
+                    edge_colour,
+                    edge_width,
+                });
+            }
+        ));
+        shorts.on_add_hook(on_lanes!(
+            |state, text: SharedString, style: i32, seconds: f32| {
+                state.shorts_add_hook(&text, style, seconds);
+            }
+        ));
+        // A new timeline, and a new tab for it: the whole window.
+        shorts.on_new_short(on_window!(
+            |state, hook: SharedString, style: i32, seconds: f32| {
+                state.shorts_new(&hook, Some((style, seconds)));
+            }
+        ));
+        // Into the queue: the edit stays where it was.
+        shorts.on_queue_short(on_window!(
+            |state, hook: SharedString, style: i32, seconds: f32| {
+                state.shorts_queue(&hook, Some((style, seconds)));
+            }
+        ));
+        shorts.on_pick_template(on_window!(|state, index: i32| {
+            state.shorts_pick_template(index);
         }));
+        shorts.on_save_template(on_window!(
+            |state, name: SharedString, style: i32, seconds: f32| {
+                state.shorts_save_template(&name, style, seconds);
+            }
+        ));
     }
     // The Speed tab's curve: each verb edits the clip as it is previewed,
     // and the panel's commit lands it.
@@ -2164,6 +2251,28 @@ fn start(project: Option<std::path::PathBuf>, smoke: Smoke) -> Result<(), slint:
                 // is handled above, so its keys work there too.
                 return;
             }
+            // The Shorts review has no timeline to edit: the arrows go
+            // through the queue and Escape goes back, outside a field.
+            let reviewing = shell.studio.borrow().review.is_some();
+            if reviewing && !typing(&app) && !shell.studio.borrow().sheet_open() {
+                let moved = match chord.as_str() {
+                    "escape" => Some(0),
+                    "left" => Some(-1),
+                    "right" => Some(1),
+                    _ => None,
+                };
+                if let Some(by) = moved {
+                    let mut state = shell.studio.borrow_mut();
+                    if by == 0 {
+                        state.review_back();
+                    } else {
+                        state.review_step(by);
+                    }
+                    state.publish(&app, &shell.models);
+                    handled = true;
+                    return;
+                }
+            }
             let action = {
                 let state = shell.studio.borrow();
                 keymap::resolve(&state.prefs, &chord)
@@ -2188,6 +2297,11 @@ fn start(project: Option<std::path::PathBuf>, smoke: Smoke) -> Result<(), slint:
                 if typing(&app) && text_edit_shortcut(&app, action) {
                     handled = true;
                 }
+                return;
+            }
+            // In review, only playing, undo, redo and save: the rest act
+            // on a timeline that is not on screen.
+            if reviewing && !matches!(action, "play" | "undo" | "redo" | "save") {
                 return;
             }
             handled = true;
@@ -2447,6 +2561,12 @@ fn start(project: Option<std::path::PathBuf>, smoke: Smoke) -> Result<(), slint:
     }));
     app.on_export_name_edited(on_window!(|state, name: SharedString| {
         state.handle(Msg::Export(ExportMsg::NameEdited(name.to_string())));
+    }));
+    app.on_export_timeline_changed(on_window!(|state, index: i32| {
+        state.handle(Msg::Export(ExportMsg::TimelineChanged(index)));
+    }));
+    app.on_export_range_changed(on_window!(|state, index: i32| {
+        state.handle(Msg::Export(ExportMsg::RangeChanged(index)));
     }));
     app.on_export_rate_changed(on_window!(|state, index: i32| {
         state.handle(Msg::Export(ExportMsg::RateChanged(index)));
@@ -2802,7 +2922,7 @@ fn start(project: Option<std::path::PathBuf>, smoke: Smoke) -> Result<(), slint:
                             },
                         ),
                         "export" => state.handle(Msg::Export(ExportMsg::Open)),
-                        "template" => state.save_template(),
+                        "template" => state.save_template(true),
                         "speech" => state.handle(Msg::Speech(SpeechMsg::Open)),
                         "clear-cache" => state.clear_project_cache(),
                         "settings" => state.handle(Msg::Settings(SettingsMsg::Open)),
@@ -2862,6 +2982,11 @@ fn start(project: Option<std::path::PathBuf>, smoke: Smoke) -> Result<(), slint:
                             state.seek(at);
                         }
                         "delete" => state.delete_selected(),
+                        "mark-in" => state.mark(true),
+                        "mark-out" => state.mark(false),
+                        "clear-marks" => state.clear_marks(),
+                        "new-short" => state.shorts_new("", None),
+                        "add-to-queue" => state.shorts_queue("", None),
                         // The selected clips, as the tray's button splits, or
                         // everything under the playhead when none is.
                         "split" => {

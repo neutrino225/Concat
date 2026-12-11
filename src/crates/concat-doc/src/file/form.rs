@@ -30,15 +30,15 @@ use std::num::NonZeroU32;
 use crate::id::TypedId;
 use crate::model::{
     Animated, Background, BeatMarks, Blend, BrushTool, CaptionLook, Color, ColorRange, ColorSpace,
-    Content, Cover, Crop, CutIn, Cutout, CutoutMode, Derived, Ease, Effect, EffectId, Enhanced,
-    Entry, Font, Frame, Gradient, GraphFault, Heard, HeldId, Item, ItemId, Key, Lane, LaneId,
-    LineHead, Link, LinkKind, Loop, Marker, MarkerId, Mask, MaskId, MaskMode, MaskShape,
+    Content, Cover, Crop, CutIn, Cutout, CutoutMode, Derived, Ease, Edge, Effect, EffectId,
+    Enhanced, Entry, Font, Frame, Gradient, GraphFault, Heard, HeldId, Item, ItemId, Key, Lane,
+    LaneId, LineHead, Link, LinkKind, Loop, Marker, MarkerId, Mask, MaskId, MaskMode, MaskShape,
     MaskSource, Media, MediaCut, MediaId, MediaKind, MediaOrigin, Motion, Move, Nest, OrderKey,
-    Param, Picture, Raw, Residual, Sequence, SequenceId, ShapeKind, ShapeShadow, ShapeStyle, Size,
-    Sound, SoundStream, Speed, SpeedGraph, SpeedPoint, Stabilize, Stroke, StrokeAlign, StrokeDash,
-    Subject, Take, TextAlign, TextCase, TextRun, TimeCurve, TimeMap, TimePoint, TimedWord, Title,
-    VarietyOrder, VoiceKind, VoiceMix, WordLook, WordLooks, WordMotion, WordMotionKind,
-    WordVariety,
+    Param, Picture, QueueStatus, Queued, Raw, Residual, Sequence, SequenceId, ShapeKind,
+    ShapeShadow, ShapeStyle, Size, Sound, SoundStream, Speed, SpeedGraph, SpeedPoint, Stabilize,
+    Stroke, StrokeAlign, StrokeDash, Subject, Take, TextAlign, TextCase, TextRun, TimeCurve,
+    TimeMap, TimePoint, TimedWord, Title, VarietyOrder, VoiceKind, VoiceMix, WordLook, WordLooks,
+    WordMotion, WordMotionKind, WordVariety,
 };
 use crate::time::{Rate, Tick, TickDur, TickLen};
 
@@ -481,6 +481,23 @@ names!(Blend {
     Darken = "darken",
 });
 names!(CutoutMode { Auto = "auto", Custom = "custom" });
+impl Form for QueueStatus {
+    fn put<'d>(&'d self, out: &mut Out<'d>) {
+        out.string(match self {
+            QueueStatus::ToDo => "todo",
+            QueueStatus::Ready => "ready",
+            QueueStatus::Exported => "exported",
+        });
+    }
+    fn get(node: &Node<'_>, cx: &mut Cx) -> R<Self> {
+        match String::get(node, cx)?.as_str() {
+            "todo" => Ok(QueueStatus::ToDo),
+            "ready" => Ok(QueueStatus::Ready),
+            "exported" => Ok(QueueStatus::Exported),
+            _ => wrong("is not todo, ready or exported"),
+        }
+    }
+}
 names!(Subject { Auto = "auto", Person = "person", Object = "object" });
 names!(BrushTool {
     SmartBrush = "smart_brush",
@@ -555,6 +572,7 @@ impl Form for Background {
         match self {
             Background::None => out.string("none"),
             Background::Blur { amount } => put_choice(out, "blur", |out| out.float(*amount)),
+            Background::Ambient { amount } => put_choice(out, "ambient", |out| out.float(*amount)),
             Background::Color(color) => put_choice(out, "color", |out| color.put(out)),
             Background::Image(media) => put_choice(out, "image", |out| media.put(out)),
             Background::Unknown(raw) => out.raw(raw.as_str()),
@@ -567,6 +585,9 @@ impl Form for Background {
         Ok(match choice(node) {
             Some(("blur", value)) => Background::Blur {
                 amount: get_at(value, cx, "blur")?,
+            },
+            Some(("ambient", value)) => Background::Ambient {
+                amount: get_at(value, cx, "ambient")?,
             },
             Some(("color", value)) => Background::Color(get_at(value, cx, "color")?),
             Some(("image", value)) => Background::Image(get_at(value, cx, "image")?),
@@ -1072,6 +1093,7 @@ macro_rules! over {
 }
 
 part!(Size { width, height });
+part!(Edge { color, width });
 part!(Crop {
     left,
     top,
@@ -1171,7 +1193,7 @@ over!(Motion = Motion::default(); enter, exit, repeat);
 over!(Sound = Sound::default(); volume, fade_in, fade_out, muted, keep_pitch, voice);
 over!(Picture = Picture::default();
     offset_x, offset_y, scale, rotation, stretch_x, stretch_y, opacity, flip_h, flip_v, blend,
-    crop, cutout, stabilize, background, motion);
+    crop, cutout, stabilize, background, edge, motion);
 over!(Title = Title::default();
     content, font_family, font_size, font_weight, italic, underline, strikethrough, color,
     opacity, align, case, line_height, tracking, max_width, max_height, stroke_color,
@@ -1359,6 +1381,62 @@ impl Form for Mask {
         };
         seal(&mut mask, derived, cx, |m| &mut m.residual);
         Ok(mask)
+    }
+}
+
+impl Form for Queued {
+    fn put<'d>(&'d self, out: &mut Out<'d>) {
+        let mut obj = out.open();
+        always(out, &mut obj, "timeline", &self.sequence);
+        always(out, &mut obj, "status", &self.status);
+        if let Some((timeline, at)) = &self.source {
+            out.part(&mut obj, "from", |out| {
+                let mut from = out.open();
+                always(out, &mut from, "timeline", timeline);
+                always(out, &mut from, "at", at);
+                out.close(from);
+            });
+        }
+        field(out, &mut obj, "hook", &self.hook, &None);
+        field(out, &mut obj, "template", &self.template, &None);
+        out.close(obj);
+    }
+    fn get(node: &Node<'_>, cx: &mut Cx) -> R<Self> {
+        let (mut sequence, mut status, mut source) = (None, None, None);
+        let (mut hook, mut template) = (None, None);
+        fields(node, cx, |key, node, cx| {
+            match key {
+                "timeline" => sequence = Some(SequenceId::get(node, cx)?),
+                "status" => status = Some(QueueStatus::get(node, cx)?),
+                "from" => {
+                    let (mut timeline, mut at) = (None, None);
+                    fields(node, cx, |key, node, cx| {
+                        match key {
+                            "timeline" => timeline = Some(SequenceId::get(node, cx)?),
+                            "at" => at = Some(<Tick as Form>::get(node, cx)?),
+                            _ => return Ok(false),
+                        }
+                        Ok(true)
+                    })
+                    .map_err(|bad| bad.at("from"))?;
+                    source = Some((
+                        need(timeline, "timeline").map_err(|bad| bad.at("from"))?,
+                        need(at, "at").map_err(|bad| bad.at("from"))?,
+                    ));
+                }
+                "hook" => hook = Option::get(node, cx)?,
+                "template" => template = Option::get(node, cx)?,
+                _ => return Ok(false),
+            }
+            Ok(true)
+        })?;
+        Ok(Queued {
+            sequence: need(sequence, "timeline")?,
+            status: status.unwrap_or_default(),
+            source,
+            hook,
+            template,
+        })
     }
 }
 

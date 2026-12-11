@@ -10,6 +10,10 @@ impl Studio {
     /// One field of the selected clip, on the echo. `clip_commit` turns the
     /// accumulated edits into commands.
     pub fn clip_set(&mut self, field: ClipField, value: f32) {
+        if field == ClipField::TemplateSlot {
+            self.set_template_slot(value != 0.0);
+            return;
+        }
         // Some words selected in the text box: the typography they can
         // wear goes on those words alone.
         if let Some((id, start, end)) = self.styled_words()
@@ -96,6 +100,26 @@ impl Studio {
                 set_field(clip, kind, field, value, at, &streams);
             });
         }
+    }
+
+    /// Template slot: the selected clip's file made a slot a template
+    /// asks a person to fill with their own, or back to a file of the
+    /// design. Every clip of that file follows.
+    pub fn set_template_slot(&mut self, on: bool) {
+        let Some(media) = self
+            .selection
+            .iter()
+            .find_map(|id| match &self.clip(id)?.content {
+                model::Content::Media(cut) => Some(cut.media),
+                _ => None,
+            })
+        else {
+            return;
+        };
+        self.apply(Command::SetMediaPlaceholder {
+            media,
+            placeholder: on,
+        });
     }
 
     pub fn clip_set_text(&mut self, field: ClipTextField, value: &str) {
@@ -334,6 +358,8 @@ fn set_field(clip: &mut Item, kind: Kind, field: ClipField, value: f64, at: Tick
         }
         ClipField::PreservePitch => clip.sound.keep_pitch = value != 0.0,
         ClipField::FlipH => clip.picture.flip_h = value != 0.0,
+        // A file's, not a clip's: see `set_template_slot`.
+        ClipField::TemplateSlot => {}
         ClipField::FlipV => clip.picture.flip_v = value != 0.0,
         ClipField::Blend => {
             let mode = concat_core::Blend::ALL

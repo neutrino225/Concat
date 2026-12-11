@@ -1,0 +1,10 @@
+# The picture cropped to fill the whole vertical frame, centred; nothing
+# else added.
+name = "Full frame"
+order = 4
+
+[layout]
+kind = "crop"
+x = 0.5
+y = 0.5
+zoom = 1.0

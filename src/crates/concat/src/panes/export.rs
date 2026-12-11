@@ -14,7 +14,7 @@
 //! fields.
 
 use concat_core::Halt;
-use concat_doc::model::{ColorSpace, Frame};
+use concat_doc::model::{ColorSpace, Frame, SequenceId};
 use concat_host::export::{self, ExportSpec};
 use concat_media::ColorRange;
 
@@ -48,6 +48,11 @@ pub enum ExportMsg {
     /// The sheet is dismissed.
     Close,
     NameEdited(String),
+    /// Which timeline to export, by its place among the tabs: it is shown,
+    /// so the sheet's size, rate and bitrate are its own.
+    TimelineChanged(i32),
+    /// 0 the whole timeline, 1 In to Out.
+    RangeChanged(i32),
     RateChanged(i32),
     CodecChanged(i32),
     TenBitChanged(bool),
@@ -76,7 +81,26 @@ pub enum ExportMsg {
     },
     /// The render's worker is done: the file written, or why not.
     Finished(Result<String, Halt>),
+    /// Export these queued Shorts one after another, each at 1080 × 1920
+    /// in H.264 beside the others, never over a file already there.
+    Shorts(Vec<SequenceId>),
 }
+
+/// What one render writes, settled before it starts: from the sheet's
+/// choices, or for a Short.
+struct Render {
+    output: String,
+    scope: export::Scope,
+    size: (u32, u32),
+    rate: (i64, i64),
+    codec: concat_media::VideoCodec,
+    ten_bit: bool,
+    hdr: bool,
+    kbps: u32,
+}
+
+/// The frame every Short is written at.
+const SHORT_SIZE: (u32, u32) = (1080, 1920);
 
 /// The export sheet's state.
 pub struct ExportPane {
@@ -95,6 +119,8 @@ pub struct ExportPane {
     pub sdr: bool,
     /// The typed bitrate in kbps, the one written when `custom`.
     pub bitrate: u32,
+    /// Only In to Out of the timeline, rather than all of it.
+    pub in_to_out: bool,
     pub phase: ExportPhase,
     pub progress: f32,
     pub stage: String,
@@ -110,6 +136,13 @@ pub struct ExportPane {
     footage_bpp: Option<f32>,
     /// When the render started, for a real ETA.
     started_at: Option<std::time::Instant>,
+    /// The Shorts still to export after the one rendering.
+    shorts: std::collections::VecDeque<SequenceId>,
+    /// The Short being written or last written, and how many the run has.
+    short: Option<SequenceId>,
+    short_total: usize,
+    /// Whether `short` is still rendering, so its end marks it exported.
+    short_running: bool,
 }
 
 impl Default for ExportPane {
@@ -125,6 +158,7 @@ impl Default for ExportPane {
             ten_bit: false,
             sdr: false,
             bitrate: 8000,
+            in_to_out: false,
             phase: ExportPhase::Idle,
             progress: 0.0,
             stage: String::new(),
@@ -133,6 +167,10 @@ impl Default for ExportPane {
             written_bytes: 0,
             footage_bpp: None,
             started_at: None,
+            shorts: std::collections::VecDeque::new(),
+            short: None,
+            short_total: 0,
+            short_running: false,
         }
     }
 }
@@ -146,6 +184,7 @@ impl ExportPane {
         match msg {
             ExportMsg::Open => {
                 self.open = true;
+                self.short = None;
                 self.phase = ExportPhase::Idle;
                 self.message.clear();
                 // The timeline's own size: the one rung that can be picked;
@@ -156,9 +195,30 @@ impl ExportPane {
                 self.rate = 0;
                 self.footage_bpp = footage_bpp(studio);
                 self.follow_canvas(studio);
+                self.in_to_out = false;
             }
             ExportMsg::Close => self.open = false,
             ExportMsg::NameEdited(name) => self.name = name,
+            ExportMsg::TimelineChanged(index) => {
+                let tabs = &studio.doc().view.tabs;
+                let Some(sequence) = usize::try_from(index)
+                    .ok()
+                    .and_then(|i| tabs.get(i))
+                    .copied()
+                else {
+                    return;
+                };
+                studio.apply(concat_doc::commands::Command::SelectTimeline { sequence });
+                // Its own size and rate, as the sheet opening would read.
+                self.resolution = Self::own_rung(studio);
+                self.rate = 0;
+                self.footage_bpp = footage_bpp(studio);
+                self.follow_canvas(studio);
+                self.in_to_out = false;
+            }
+            ExportMsg::RangeChanged(index) => {
+                self.in_to_out = index == 1 && studio.marked().is_some();
+            }
             ExportMsg::RateChanged(index) => {
                 self.rate = (index.max(0) as usize).min(Self::rates(studio).len() - 1);
             }
@@ -179,6 +239,7 @@ impl ExportPane {
                 }
             }
             ExportMsg::Again => {
+                self.short = None;
                 self.phase = ExportPhase::Idle;
                 self.progress = 0.0;
             }
@@ -219,6 +280,7 @@ impl ExportPane {
             ExportMsg::Start => self.start(studio),
             ExportMsg::Overwrite => self.begin(studio, true),
             ExportMsg::Cancel => {
+                self.end_run();
                 studio.host.exporter.cancel();
                 self.phase = ExportPhase::Idle;
                 self.progress = 0.0;
@@ -240,12 +302,33 @@ impl ExportPane {
                 self.progress = 1.0;
                 self.written_bytes = std::fs::metadata(&written).map_or(0, |meta| meta.len());
                 self.written = written;
+                // A Short written is marked so in the queue: view state,
+                // no undo step.
+                if std::mem::take(&mut self.short_running)
+                    && let Some(short) = self.short
+                    && let Some(mark) = concat_host::shorts::queue::exported(studio.doc(), short)
+                {
+                    studio.apply(mark);
+                }
+                if !self.shorts.is_empty() {
+                    self.next_short(studio);
+                    return;
+                }
                 studio.notify(&t("export.exportFinished"), false);
+            }
+            ExportMsg::Shorts(shorts) => {
+                if self.phase == ExportPhase::Running || shorts.is_empty() {
+                    return;
+                }
+                self.short_total = shorts.len();
+                self.shorts = shorts.into();
+                self.next_short(studio);
             }
             // Cancelled: nothing to say. Asked for through the sheet, it
             // already went back to idle; stopped any other way, it does
             // so here rather than go on showing an export that has ended.
             ExportMsg::Finished(Err(Halt::Cancelled)) => {
+                self.end_run();
                 if self.phase == ExportPhase::Running {
                     self.phase = ExportPhase::Idle;
                     self.progress = 0.0;
@@ -254,6 +337,7 @@ impl ExportPane {
             // A failure is said whatever the sheet shows: Cancel pressed
             // as an export was failing does not make its failure a cancel.
             ExportMsg::Finished(Err(Halt::Failed(error))) => {
+                self.end_run();
                 self.phase = ExportPhase::Failed;
                 self.message = error.clone();
                 studio.notify(&tf("export.exportFailed", &[&error]), true);
@@ -385,7 +469,19 @@ impl ExportPane {
     /// calm to need it, so this is the most it should come to, about.
     pub fn size_bytes(&self, studio: &Studio) -> f32 {
         let video = self.target_kbps(studio) as f32 * 1000.0;
-        (video + AUDIO_BPS) * studio.duration().max(1.0) / 8.0
+        (video + AUDIO_BPS) * self.seconds(studio).max(1.0) / 8.0
+    }
+
+    /// How long the file will run: In to Out when that range is chosen,
+    /// else the whole timeline.
+    fn seconds(&self, studio: &Studio) -> f32 {
+        if let Some(short) = self.short {
+            return studio.doc().end_of(short).display_seconds() as f32;
+        }
+        match (self.in_to_out, studio.marked()) {
+            (true, Some((from, to))) => (to - from).max(0.0),
+            _ => studio.duration(),
+        }
     }
 
     /// The codec a sheet opens on follows the canvas (#456): a timeline
@@ -490,16 +586,125 @@ impl ExportPane {
             studio.confirm = Some(crate::studio::Confirm::ReplaceExport { path: output });
             return;
         }
+        // What is rendered: the timeline showing, all of it or In to Out.
+        // A stretch is a copy of the edit cut to it, so the file starts
+        // at In; the project itself is not touched.
+        let scope = export::Scope {
+            timeline: None,
+            range: self
+                .in_to_out
+                .then(|| studio.marked())
+                .flatten()
+                .map(|(from, to)| (f64::from(from), f64::from(to))),
+        };
+        let render = Render {
+            output,
+            scope,
+            size: self.size(studio),
+            rate: self.rate(studio),
+            codec: self.codec(studio),
+            ten_bit: self.deep(studio),
+            hdr: self.hdr(studio),
+            kbps: self.target_kbps(studio),
+        };
+        self.render(studio, render);
+    }
+
+    /// Exports the next Short of the run, under its own name in the
+    /// export folder: "Short 3.mp4", or "Short 3 (2).mp4" when that is
+    /// taken. One that is gone or empty is passed over.
+    fn next_short(&mut self, studio: &mut Studio) {
+        while let Some(short) = self.shorts.pop_front() {
+            let doc = studio.doc();
+            let Some(sequence) = doc.sequences.get(short) else {
+                continue;
+            };
+            if doc
+                .lanes
+                .index()
+                .of(short)
+                .all(|(lane, _)| doc.items.index().on_lane(lane).next().is_none())
+            {
+                continue;
+            }
+            let name = file_name(&sequence.name).unwrap_or_else(|| "Short".to_owned());
+            let rate = sequence.frame.rate;
+            let rate = (i64::from(rate.num()), i64::from(rate.den()).max(1));
+            let output =
+                concat_host::shorts::queue::export_path(std::path::Path::new(&self.folder), &name)
+                    .to_string_lossy()
+                    .into_owned();
+            self.open = true;
+            self.short = Some(short);
+            self.short_running = true;
+            let codec = concat_media::VideoCodec::H264;
+            let kbps = recommended_kbps(
+                SHORT_SIZE,
+                rate.0 as f32 / rate.1 as f32,
+                codec.size_factor(),
+                None,
+            );
+            self.render(
+                studio,
+                Render {
+                    output,
+                    scope: export::Scope {
+                        timeline: Some(short),
+                        range: None,
+                    },
+                    size: SHORT_SIZE,
+                    rate,
+                    codec,
+                    ten_bit: false,
+                    hdr: false,
+                    kbps,
+                },
+            );
+            return;
+        }
+        self.short_running = false;
+    }
+
+    /// Ends a run of Shorts where it is: none of the rest is exported,
+    /// and nothing is marked exported by a render that ends after.
+    fn end_run(&mut self) {
+        self.shorts.clear();
+        self.short_running = false;
+    }
+
+    /// A render that could not start, and why: the run ends with it.
+    fn fail(&mut self, error: String) {
+        self.end_run();
+        self.phase = ExportPhase::Failed;
+        self.message = error;
+    }
+
+    /// Starts `render` on a worker; its reports come back as messages.
+    fn render(&mut self, studio: &mut Studio, render: Render) {
+        let Render {
+            output,
+            scope,
+            size: (width, height),
+            rate: (num, den),
+            codec,
+            ten_bit,
+            hdr,
+            kbps,
+        } = render;
+        let project = match studio.session.as_ref() {
+            Some(session) => match export::scoped(&session.document(), &scope) {
+                Ok(project) => project,
+                Err(error) => return self.fail(error),
+            },
+            None => return self.end_run(),
+        };
+        let origin = scope.origin();
         let job = match studio.host.exporter.begin() {
             Ok(job) => job,
-            Err(error) => {
-                self.phase = ExportPhase::Failed;
-                self.message = error;
-                return;
-            }
+            Err(error) => return self.fail(error),
         };
         let Some(session) = studio.session.as_ref() else {
-            return;
+            return self.end_run();
         };
         let spec = ExportSpec {
             output: output.clone(),
@@ -507,13 +712,13 @@ impl ExportPane {
             // back on were it ever not given one.
             crf: EXPORT_CRF,
             preset: "veryfast".into(),
-            codec: self.codec(studio),
-            ten_bit: self.deep(studio),
+            codec,
+            ten_bit,
             rate_mode: concat_media::RateMode::Average,
-            bitrate_kbps: self.target_kbps(studio),
+            bitrate_kbps: kbps,
             // Video range, what every player and every platform expects.
             color_range: ColorRange::Limited,
-            hdr: self.hdr(studio),
+            hdr,
         };
         // What the export's thread needs, taken here and nothing more: a
         // copy of the edit, its folder, the frame and the rate, and the
@@ -524,10 +729,7 @@ impl ExportPane {
         // chosen - and the window goes on answering: hundreds of captions
         // are seconds of painting on a phone, and Android closes an app
         // whose window does not answer a touch for five.
-        let project = session.document();
         let project_dir = std::path::PathBuf::from(session.path());
-        let (width, height) = self.size(studio);
-        let (num, den) = self.rate(studio);
         let titles = std::sync::Arc::clone(&studio.host.titles);
         let monitor = studio.host.monitor.clone();
 
@@ -572,7 +774,7 @@ impl ExportPane {
                 if std::env::var_os("CONCAT_EXPORT_IN_PROCESS").is_none()
                     && let Ok(program) = std::env::current_exe()
                 {
-                    let apart = concat_host::export_apart::Order::new(
+                    let mut apart = concat_host::export_apart::Order::new(
                         &project,
                         project_dir.clone(),
                         &spec,
@@ -581,6 +783,7 @@ impl ExportPane {
                         num,
                         den,
                     );
+                    apart.effect_time_offset = origin;
                     // The monitor's idle decoders let go first, as below:
                     // the chip has few decoder sessions, and the helper's
                     // own decoders need them.
@@ -601,6 +804,7 @@ impl ExportPane {
                 };
                 let titles = titles.into_iter().map(|title| title.clip).collect();
                 let mut request = export::request_for(&project, &project_dir, &spec, titles);
+                request.effect_time_offset = origin;
                 request.width = width;
                 request.height = height;
                 request.rate_num = num;
@@ -660,7 +864,7 @@ impl ExportPane {
             .into(),
             format: format!("{width} × {height} · {rate:.2} fps").into(),
             duration: {
-                let whole = studio.duration().max(0.0) as i32;
+                let whole = self.seconds(studio).max(0.0) as i32;
                 format!("{}:{:02}", whole / 60, whole % 60).into()
             },
             contents: if titles > 0 {
@@ -669,6 +873,43 @@ impl ExportPane {
                 tf("export.contentsClips", &[&clips])
             }
             .into(),
+            timeline: {
+                let doc = studio.doc();
+                doc.view
+                    .tabs
+                    .iter()
+                    .position(|id| Some(*id) == doc_view::showing(doc))
+                    .unwrap_or(0) as i32
+            },
+            timelines: {
+                let doc = studio.doc();
+                let names: Vec<SharedString> = doc
+                    .view
+                    .tabs
+                    .iter()
+                    .filter_map(|id| doc.sequences.get(*id))
+                    .map(|sequence| {
+                        format!(
+                            "{} · {} × {}",
+                            sequence.name, sequence.frame.width, sequence.frame.height
+                        )
+                        .into()
+                    })
+                    .collect();
+                ModelRc::new(VecModel::from(names))
+            },
+            range: i32::from(self.in_to_out && studio.marked().is_some()),
+            ranges: {
+                let mut names: Vec<SharedString> = vec![t("export.rangeWhole").into()];
+                if let Some((from, to)) = studio.marked() {
+                    let clock = |s: f32| {
+                        let s = s.max(0.0);
+                        format!("{}:{:04.1}", (s / 60.0) as i32, s % 60.0)
+                    };
+                    names.push(tf("export.rangeMarks", &[&clock(from), &clock(to)]).into());
+                }
+                ModelRc::new(VecModel::from(names))
+            },
             resolution: self.resolution as i32,
             resolutions: {
                 let sizes: Vec<SharedString> = Self::ladder(studio)
@@ -748,7 +989,25 @@ impl ExportPane {
             size_chosen: bytes(self.size_bytes(studio)).into(),
             phase: self.phase,
             progress: self.progress,
-            stage: self.stage.as_str().into(),
+            // A run of Shorts says which is rendering, and where it is in
+            // the run.
+            stage: match self
+                .short
+                .and_then(|short| studio.doc().sequences.get(short))
+            {
+                Some(sequence) if self.short_total > 1 => format!(
+                    "{} ({}) · {}",
+                    sequence.name,
+                    tf(
+                        "review.position",
+                        &[&(self.short_total - self.shorts.len()), &self.short_total]
+                    ),
+                    self.stage
+                ),
+                Some(sequence) => format!("{} · {}", sequence.name, self.stage),
+                None => self.stage.clone(),
+            }
+            .into(),
             eta: if self.phase == ExportPhase::Running && self.progress > 0.02 {
                 self.started_at
                     .map(|started| {
@@ -764,7 +1023,10 @@ impl ExportPane {
             // The average the file came to, sound and all, over its
             // length: what was written, to set beside what was asked.
             done_mbps: if self.written_bytes > 0 {
-                format!("{:.1}", self.written_bytes as f32 * 8.0 / studio.duration().max(0.001) / 1_000_000.0)
+                format!(
+                    "{:.1}",
+                    self.written_bytes as f32 * 8.0 / self.seconds(studio).max(0.001) / 1_000_000.0
+                )
             } else {
                 String::new()
             }
@@ -779,7 +1041,12 @@ impl ExportPane {
 /// upload rung for the frame, or the footage's own richness
 /// (`footage_bpp`, see [`footage_bpp`]) where that is more, up to twice
 /// the rung. Rounded to half a megabit.
-fn recommended_kbps((width, height): (u32, u32), fps: f32, factor: f32, footage_bpp: Option<f32>) -> u32 {
+fn recommended_kbps(
+    (width, height): (u32, u32),
+    fps: f32,
+    factor: f32,
+    footage_bpp: Option<f32>,
+) -> u32 {
     let rung = match width.min(height) {
         0..=480 => 2_500.0,
         481..=720 => 5_000.0,

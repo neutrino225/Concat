@@ -21,7 +21,7 @@ use super::animated::Animated;
 use super::effect::{Effect, Mask};
 use super::ids::{Entry, ItemId, LaneId, MaskId, MediaId, Raw, Residual, SequenceId, known};
 use super::look::{ShapeStyle, Title};
-use super::sequence::{Background, Marker};
+use super::sequence::{Background, Color, Marker};
 use super::timing::TimeMap;
 
 /// One thing placed on a lane.
@@ -340,6 +340,8 @@ pub struct Picture {
     /// Its own background over its sequence's; none follows the
     /// sequence's.
     pub background: Option<Background>,
+    /// A line drawn round it, between its background and itself.
+    pub edge: Option<Edge>,
     /// How it comes on, goes off and moves in between.
     pub motion: Motion,
 }
@@ -361,6 +363,7 @@ impl Default for Picture {
             cutout: None,
             stabilize: None,
             background: None,
+            edge: None,
             motion: Motion::default(),
         }
     }
@@ -467,6 +470,21 @@ pub enum BrushTool {
     /// A brush this build does not know.
     Unknown(Raw),
 }
+
+/// A line round a picture: a solid colour drawn behind it, its own box
+/// grown by `width` on every side, so the line follows the picture's size,
+/// place and turn. Where the picture runs off the frame, the line does too.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Edge {
+    /// Its colour; opaque.
+    pub color: Color,
+    /// How thick it is, as a share of the frame's height, 0 to
+    /// [`EDGE_MOST`].
+    pub width: f64,
+}
+
+/// The thickest an edge line may be, as a share of the frame's height.
+pub const EDGE_MOST: f64 = 0.05;
 
 /// The settings a picture's stabilization is worked out from.
 #[derive(Clone, PartialEq, Debug)]

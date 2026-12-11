@@ -26,7 +26,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use concat_core::frame::{Frame, Signal};
-use concat_core::mask::{MaskStack, MaskUniform, StackUniform};
+use concat_core::mask::{MaskShape, MaskStack, MaskUniform, ShapeMask, StackUniform, StackedMask};
 use concat_core::shader::ShaderPass;
 use concat_core::time::Rational;
 use concat_core::timeline::{Blend, ClipId, Timeline, TrackKind, Transform};
@@ -539,6 +539,77 @@ impl PlannedLayer {
         layer.transitions = self.backdrop_transitions(&layer, &picture, width, height);
         layer.source = Some(picture);
         layer.effects = effects;
+        Some(layer)
+    }
+
+    /// A line round this layer's picture, `thickness` output pixels wide,
+    /// in `rgb`: a solid layer the picture's own box grown by the
+    /// thickness on every side, through the picture's own placement, with
+    /// the picture's box cut out of it - a ring, so nothing of it shows
+    /// through a picture faded, blended or with clear parts - drawn just
+    /// under the picture. Its fades are the picture's, and a wipe across
+    /// the picture crosses the ring in step with it. Where the picture runs
+    /// off the frame the line does too, so only the sides inside it show.
+    /// None without a picture to size it by, or with no thickness.
+    pub fn edge(
+        &self,
+        rgb: [u8; 3],
+        thickness: f64,
+        width: u32,
+        height: u32,
+    ) -> Option<PlannedLayer> {
+        let source = self.source.as_ref()?;
+        let scale = self.transform.scale;
+        if !(thickness > 0.0 && scale.is_finite() && scale > 0.0) {
+            return None;
+        }
+        let fitted = self.geometry(source, width, height).fitted;
+        let [r, g, b] = rgb;
+        let mut solid = Frame::black(16, 16);
+        solid.fill([r, g, b, 255]);
+        let mut layer = PlannedLayer {
+            warp: Warp::NONE,
+            crop: Crop::NONE,
+            flip_h: false,
+            flip_v: false,
+            effects: Vec::new(),
+            mask: None,
+            masks: MaskStack::default(),
+            blend: Blend::Normal,
+            ..self.clone()
+        };
+        let solid_fitted = layer.geometry(&solid, width, height).fitted;
+        // Shown, the picture is its fitted size times its scale and
+        // stretch; the line's box is that and the thickness each side.
+        let t = &self.transform;
+        let shown = (
+            f64::from(fitted.0) * scale * t.stretch_x,
+            f64::from(fitted.1) * scale * t.stretch_y,
+        );
+        layer.transform = Transform {
+            stretch_x: (shown.0 + 2.0 * thickness) / (f64::from(solid_fitted.0.max(1)) * scale),
+            stretch_y: (shown.1 + 2.0 * thickness) / (f64::from(solid_fitted.1.max(1)) * scale),
+            ..self.transform
+        };
+        // The hole: the picture's box, in the solid's own measure - its
+        // shorter fitted side - however the solid is stretched.
+        let (box_w, box_h) = (shown.0 + 2.0 * thickness, shown.1 + 2.0 * thickness);
+        let (fitted_w, fitted_h) = (
+            f64::from(solid_fitted.0.max(1)),
+            f64::from(solid_fitted.1.max(1)),
+        );
+        let short = fitted_w.min(fitted_h);
+        layer.masks = MaskStack {
+            masks: vec![StackedMask::adding(ShapeMask {
+                shape: MaskShape::Rectangle,
+                width: (shown.0 / box_w).max(0.0) * fitted_w / short,
+                height: (shown.1 / box_h).max(0.0) * fitted_h / short,
+                invert: true,
+                ..ShapeMask::default()
+            })],
+        };
+        layer.transitions = self.backdrop_transitions(&layer, &solid, width, height);
+        layer.source = Some(Arc::new(solid));
         Some(layer)
     }
 

@@ -9,7 +9,7 @@ use std::num::NonZeroU32;
 use crate::document::Weigh;
 use crate::time::{Rate, Tick, TickDur};
 
-use super::ids::{Entry, MarkerId, MediaId, Raw, Residual, SequenceId};
+use super::ids::{Entry, ItemId, MarkerId, MediaId, Raw, Residual, SequenceId};
 use super::look::CaptionLook;
 use super::media::ColorSpace;
 use super::order::OrderKey;
@@ -116,6 +116,14 @@ pub enum Background {
     /// The item's own frame, enlarged to cover and blurred. `amount` is
     /// from 0 to 1.
     Blur {
+        /// How soft.
+        amount: f64,
+    },
+    /// The item's own frame, enlarged to cover, blurred further than
+    /// [`Background::Blur`] at the same `amount`, darkened and with its
+    /// colours lifted, so the picture seems to glow into the frame: the
+    /// look of a video site's ambient mode. `amount` is from 0 to 1.
+    Ambient {
         /// How soft.
         amount: f64,
     },
@@ -237,6 +245,39 @@ pub struct View {
     pub showing: Option<SequenceId>,
     /// The sequences open as tabs, in the order of the tabs. Each once.
     pub tabs: Vec<SequenceId>,
+    /// The Shorts waiting to be finished and exported, in the order they
+    /// were added. Each once; a Short in it may have no tab.
+    pub queue: Vec<Queued>,
+}
+
+/// A Short in the queue: the timeline it is, how far along it is, and
+/// what it was made from and with.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Queued {
+    /// The Short's own timeline.
+    pub sequence: SequenceId,
+    /// How far along it is.
+    pub status: QueueStatus,
+    /// The timeline it was cut from and where in it, shown as where the
+    /// Short came from; gone when that timeline is.
+    pub source: Option<(SequenceId, Tick)>,
+    /// The title the Short opens with, to edit it again; gone when the
+    /// title is.
+    pub hook: Option<ItemId>,
+    /// The Short template it wears, by its id.
+    pub template: Option<String>,
+}
+
+/// How far along a queued Short is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum QueueStatus {
+    /// Still to be looked at.
+    #[default]
+    ToDo,
+    /// Looked at and ready to export.
+    Ready,
+    /// Written to a file since it last changed.
+    Exported,
 }
 
 /// An entry of a file this build could not read at all, or that broke a

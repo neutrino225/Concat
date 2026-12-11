@@ -310,6 +310,7 @@ pub(super) fn match_commands(source: &Item, copy: ItemId, shift: TickDur) -> Vec
             _ => None,
         },
         background: Some(picture.background.clone()),
+        edge: Some(picture.edge),
         blend: Some(picture.blend.clone()),
         crop: Some(picture.crop),
         fade_in: Some(source.sound.fade_in),

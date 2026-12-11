@@ -1212,6 +1212,8 @@ impl Studio {
         let enhanced = cut.and_then(|cut| cut.enhanced.as_ref());
         SelectedClipData {
             present: true,
+            can_slot: cut.is_some(),
+            template_slot: media.is_some_and(|media| media.placeholder),
             batch: targets.len() as i32,
             batch_volume,
             treatments: ModelRc::new(VecModel::from(self.treatment_states())),
@@ -2695,6 +2697,46 @@ impl Studio {
                     checkable: false,
                     checked: false,
                 },
+                rule(),
+                row(
+                    "mark-in",
+                    t("shortcuts.markIn"),
+                    Glyph::None,
+                    &keymap::label(&self.prefs, "mark-in"),
+                    true,
+                ),
+                row(
+                    "mark-out",
+                    t("shortcuts.markOut"),
+                    Glyph::None,
+                    &keymap::label(&self.prefs, "mark-out"),
+                    true,
+                ),
+                row(
+                    "clear-marks",
+                    t("shortcuts.clearMarks"),
+                    Glyph::None,
+                    &keymap::label(&self.prefs, "clear-marks"),
+                    self.marks_shown() != (-1.0, -1.0),
+                ),
+                row(
+                    "new-short",
+                    if self.marked().is_some() {
+                        t("shorts.newFromMarks")
+                    } else {
+                        t("shorts.newFromSelection")
+                    },
+                    Glyph::Frame,
+                    "",
+                    self.shorts_span().is_some(),
+                ),
+                row(
+                    "add-to-queue",
+                    t("shorts.addToQueue"),
+                    Glyph::None,
+                    &keymap::label(&self.prefs, "add-to-queue"),
+                    self.shorts_span().is_some() && !self.showing_vertical(),
+                ),
                 rule(),
                 MenuItemData {
                     id: "snap".into(),

@@ -36,6 +36,14 @@ export struct ExportData {
     duration: string,
     /// "8 clips · 3 titles"
     contents: string,
+    /// The timelines, by their tabs' order, "Short 1 · 1080 × 1920", and
+    /// which is showing - the one exported.
+    timelines: [string],
+    timeline: int,
+    /// "Whole timeline", and "In to Out (0:12.0 - 0:40.0)" when both marks
+    /// are set; which is picked.
+    ranges: [string],
+    range: int,
     resolution: int,
     /// the resolution ladder as this project would come out at each
     /// rung - "1080 × 1920" on a 9:16 edit - with its names, and which
@@ -296,6 +304,8 @@ component DestinationSection inherits DialogSection {
 component OutputSection inherits DialogSection {
     in property <ExportData> data;
 
+    callback timeline-changed(index: int);
+    callback range-changed(index: int);
     callback rate-changed(index: int);
     callback bitrate-changed(mbps: float);
     callback codec-changed(index: int);
@@ -303,6 +313,26 @@ component OutputSection inherits DialogSection {
     callback hdr-changed(on: bool);
 
     title: I18n.t("export.output");
+
+    // What is rendered: a timeline of its own - a Short made with New
+    // Short is one - and all of it, or In to Out.
+    if root.data.timelines.length > 1: DialogRow {
+        label: I18n.t("export.timeline");
+        Select {
+            current: root.data.timeline;
+            options: root.data.timelines;
+            changed(index) => { root.timeline-changed(index); }
+        }
+    }
+
+    if root.data.ranges.length > 1: DialogRow {
+        label: I18n.t("export.range");
+        Select {
+            current: root.data.range;
+            options: root.data.ranges;
+            changed(index) => { root.range-changed(index); }
+        }
+    }
 
     DialogRow {
         label: I18n.t("export.resolution");
@@ -599,6 +629,8 @@ export component ExportDialog inherits Rectangle {
     callback closed();
     callback name-edited(name: string);
     callback browse();
+    callback timeline-changed(index: int);
+    callback range-changed(index: int);
     callback rate-changed(index: int);
     callback codec-changed(index: int);
     callback ten-bit-changed(on: bool);
@@ -734,6 +766,8 @@ export component ExportDialog inherits Rectangle {
                         if !root.running: OutputSection {
                             data: root.data;
                             bitrate-changed(mbps) => { root.bitrate-changed(mbps); }
+                            timeline-changed(index) => { root.timeline-changed(index); }
+                            range-changed(index) => { root.range-changed(index); }
                             rate-changed(index) => { root.rate-changed(index); }
                             codec-changed(index) => { root.codec-changed(index); }
                             ten-bit-changed(on) => { root.ten-bit-changed(on); }
@@ -773,6 +807,8 @@ export component ExportDialog inherits Rectangle {
                                 first: true;
                                 data: root.data;
                                 bitrate-changed(mbps) => { root.bitrate-changed(mbps); }
+                                timeline-changed(index) => { root.timeline-changed(index); }
+                                range-changed(index) => { root.range-changed(index); }
                                 rate-changed(index) => { root.rate-changed(index); }
                                 codec-changed(index) => { root.codec-changed(index); }
                                 ten-bit-changed(on) => { root.ten-bit-changed(on); }
@@ -808,6 +844,8 @@ export component ExportDialog inherits Rectangle {
                                 first: true;
                                 data: root.data;
                                 bitrate-changed(mbps) => { root.bitrate-changed(mbps); }
+                                timeline-changed(index) => { root.timeline-changed(index); }
+                                range-changed(index) => { root.range-changed(index); }
                                 rate-changed(index) => { root.rate-changed(index); }
                                 codec-changed(index) => { root.codec-changed(index); }
                                 ten-bit-changed(on) => { root.ten-bit-changed(on); }

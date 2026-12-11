@@ -24,6 +24,7 @@
 //! shared with the code under test.
 
 mod common;
+mod runs;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -930,7 +931,7 @@ impl StateMachineTest for LibraryTest {
 }
 
 prop_state_machine! {
-    #![proptest_config(ProptestConfig { cases: 400, ..ProptestConfig::default() })]
+    #![proptest_config(ProptestConfig { cases: runs::cases(400), ..ProptestConfig::default() })]
 
     #[test]
     fn the_history_is_a_library_copied_whole_at_every_step(sequential 1..90 => LibraryTest);

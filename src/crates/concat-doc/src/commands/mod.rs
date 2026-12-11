@@ -48,6 +48,7 @@ mod heard;
 mod look;
 mod place;
 mod project;
+mod queue;
 mod speed;
 
 use std::collections::BTreeMap;
@@ -58,8 +59,9 @@ use crate::document::{ChangeSet, Commit, Document, Draft, Origin, Rejected};
 use crate::id::{AnyId, MintError, RawId, TypedId, Writer};
 use crate::model::{
     Background, BeatMarks, CaptionLook, Color, ColorRange, Cover, Crop, CutIn, Cutout, Ease,
-    Effect, Frame, Item, ItemId, LaneId, Mask, MaskId, Media, MediaId, Model, Motion, SequenceId,
-    ShapeStyle, Speed, SpeedPoint, Stabilize, Stroke, TimedWord, Title, Violation, VoiceMix,
+    Effect, Frame, Item, ItemId, LaneId, Mask, MaskId, Media, MediaId, Model, Motion, QueueStatus,
+    Queued, SequenceId, ShapeStyle, Speed, SpeedPoint, Stabilize, Stroke, TimedWord, Title,
+    Violation, VoiceMix,
 };
 use crate::table::TableError;
 use crate::time::{Tick, TickDur, TickLen};
@@ -256,6 +258,8 @@ pub struct ItemPatch {
     pub stream: Option<Option<u32>>,
     /// Its own background; `Some(None)` follows the sequence's.
     pub background: Option<Option<Background>>,
+    /// The line round its picture; `Some(None)` takes it off.
+    pub edge: Option<Option<crate::model::Edge>>,
     /// How its colour meets what is beneath.
     pub blend: Option<crate::model::Blend>,
     /// What is cut off its edges.
@@ -886,6 +890,9 @@ pub enum Command {
         frame: Option<Frame>,
         /// The copy's name; none, or blank, is "<name> copy".
         name: Option<String>,
+        /// Show the copy in a tab of its own; without, the view stays as
+        /// it was.
+        show: bool,
     },
     /// `removeTimeline`: a sequence with its lanes and clips; the tab
     /// showing moves to a neighbour. A project keeps one, and a sequence
@@ -928,6 +935,12 @@ pub enum Command {
         /// The sequence.
         sequence: SequenceId,
     },
+    /// Shows a sequence without giving it a tab, as the Shorts review
+    /// does. View state: no step. Refused for one that is not there.
+    ShowTimeline {
+        /// The sequence.
+        sequence: SequenceId,
+    },
     /// `moveTimeline`: a tab to a new place in the strip, counted with
     /// it taken out, held to the end. View state: no step.
     MoveTimeline {
@@ -935,6 +948,46 @@ pub enum Command {
         sequence: SequenceId,
         /// Where.
         index: usize,
+    },
+    /// `closeTab`: a queued Short's tab closed, the Short kept in the
+    /// queue; the tab showing moves as on `removeTimeline`. Only a
+    /// queued Short: closing any other tab deletes its timeline. View
+    /// state: no step.
+    CloseTab {
+        /// The sequence.
+        sequence: SequenceId,
+    },
+
+    // ----- The Shorts queue -----
+    /// `queueShort`: a Short into the queue as to do. View state, so no
+    /// step on its own: it rides the step that made the Short.
+    QueueShort {
+        /// The Short's timeline.
+        sequence: SequenceId,
+        /// The timeline it was cut from, and where in it.
+        source: Option<(SequenceId, Tick)>,
+        /// The title it opens with.
+        hook: Option<ItemId>,
+        /// The Short template it wears.
+        template: Option<String>,
+    },
+    /// `setShortStatus`: how far along a queued Short is. View state: no
+    /// step.
+    SetShortStatus {
+        /// The Short's timeline.
+        sequence: SequenceId,
+        /// Its status.
+        status: QueueStatus,
+    },
+    /// `setShortParts`: the hook and template a queued Short wears, both
+    /// replaced. View state: no step.
+    SetShortParts {
+        /// The Short's timeline.
+        sequence: SequenceId,
+        /// The title it opens with.
+        hook: Option<ItemId>,
+        /// The Short template it wears.
+        template: Option<String>,
     },
 
     // ----- The project -----
@@ -1040,7 +1093,12 @@ impl Command {
             Command::SetTimelineLinkage { .. } => "Link lanes",
             Command::RenameTimeline { .. } => "Rename timeline",
             Command::SelectTimeline { .. } => "Switch timeline",
+            Command::ShowTimeline { .. } => "Show timeline",
             Command::MoveTimeline { .. } => "Move tab",
+            Command::CloseTab { .. } => "Close tab",
+            Command::QueueShort { .. } => "Queue Short",
+            Command::SetShortStatus { .. } => "Set Short status",
+            Command::SetShortParts { .. } => "Update Short",
             Command::SetCover { .. } => "Set cover",
             Command::AddFont { .. } => "Add font",
             Command::RemoveFont { .. } => "Remove font",
@@ -1191,6 +1249,7 @@ pub fn apply(draft: &mut Draft<Model>, command: &Command) -> Result<Applied, Com
     };
     ed.apply(command)?;
     ed.follow_heard()?;
+    ed.follow_queue();
     Ok(ed.out)
 }
 
@@ -1441,7 +1500,8 @@ impl Ed<'_> {
                 span,
                 frame,
                 name,
-            } => self.duplicate_timeline(*sequence, *span, frame.as_ref(), name.as_deref()),
+                show,
+            } => self.duplicate_timeline(*sequence, *span, frame.as_ref(), name.as_deref(), *show),
             C::RemoveTimeline { sequence } => self.remove_timeline(*sequence),
             C::SetTimelineVideo { sequence, frame } => {
                 self.sequence_mut(*sequence, |s| s.frame = frame.clone())
@@ -1464,7 +1524,32 @@ impl Ed<'_> {
                 self.sequence_mut(*sequence, |s| s.name = name.to_owned())
             }
             C::SelectTimeline { sequence } => self.select_timeline(*sequence),
+            C::ShowTimeline { sequence } => self.show_timeline(*sequence),
             C::MoveTimeline { sequence, index } => self.move_timeline(*sequence, *index),
+            C::CloseTab { sequence } => self.close_tab(*sequence),
+            C::QueueShort {
+                sequence,
+                source,
+                hook,
+                template,
+            } => self.queue_short(Queued {
+                sequence: *sequence,
+                status: QueueStatus::ToDo,
+                source: *source,
+                hook: *hook,
+                template: template.clone(),
+            }),
+            C::SetShortStatus { sequence, status } => {
+                self.queued_mut(*sequence, |q| q.status = *status)
+            }
+            C::SetShortParts {
+                sequence,
+                hook,
+                template,
+            } => self.queued_mut(*sequence, |q| {
+                q.hook = *hook;
+                q.template = template.clone();
+            }),
             C::SetCover { cover } => {
                 let cover = cover.clone().map(|cover| match cover {
                     Cover::Frame { into } if into < TickDur::ZERO => Cover::Frame {

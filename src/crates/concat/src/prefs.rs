@@ -354,6 +354,9 @@ pub struct Preferences {
     /// The caption style captions are set in, by id; `None` and a style no
     /// longer installed are Classic.
     pub caption_look: Option<String>,
+    /// The Short template New Short puts on, by id; `None` is the first
+    /// built-in (Warzone), and one no longer there is too.
+    pub short_template: Option<String>,
     /// The chosen speech model id.
     pub tts_model: Option<String>,
     /// The chosen voice id.

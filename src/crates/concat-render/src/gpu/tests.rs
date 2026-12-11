@@ -47,6 +47,22 @@ fn heavy_gpu() -> Option<WgpuCompositor> {
     Some(gpu)
 }
 
+/// Whether a heavy suite runs here - one that draws every package, or a
+/// blur checked against its Gaussian summed directly on the CPU, a minute
+/// and more of an unoptimised build between the three: always in CI and
+/// under `CONCAT_REQUIRE_GPU`, and on a machine of one's own only with
+/// `CONCAT_HEAVY_GPU` set. Set it after touching a package, a shader, a
+/// blur or this compositor; `every_shader_package_builds_on_this_adapter`
+/// still builds every package's pipeline on every run.
+fn heavy_suite_runs() -> bool {
+    let set = |name: &str| std::env::var_os(name).is_some();
+    if set("CI") || set("CONCAT_REQUIRE_GPU") || set("CONCAT_HEAVY_GPU") {
+        return true;
+    }
+    eprintln!("a heavy suite; set CONCAT_HEAVY_GPU=1 to run it here");
+    false
+}
+
 fn solid(width: u32, height: u32, rgba: [u8; 4]) -> Frame {
     let mut frame = Frame::transparent(width, height);
     frame.fill(rgba);
@@ -859,6 +875,9 @@ fn a_transition_combines_its_two_inputs_by_progress() {
 /// and draw catches a binding or layout mistake.
 #[test]
 fn every_shader_package_renders_at_its_defaults() {
+    if !heavy_suite_runs() {
+        return;
+    }
     let Some(mut gpu) = heavy_gpu() else { return };
     let source = solid(4, 4, [200, 120, 60, 255]);
     let catalogue = concat_effects::Catalogue::builtin();
@@ -978,6 +997,9 @@ type Pick = fn(&concat_effects::Param) -> f64;
 /// where every effect is slow and none of it is a driver's reset.
 #[test]
 fn every_shader_package_draws_a_4k_frame_within_its_budget() {
+    if !heavy_suite_runs() {
+        return;
+    }
     let Some(mut gpu) = gpu() else { return };
     if gpu.on_software_adapter() {
         eprintln!("a software adapter; the budget is a hardware one, skipped");
@@ -1126,6 +1148,9 @@ fn an_effect_layer_times_its_effects_from_its_own_start() {
 /// creation catches a binding or layout mistake.
 #[test]
 fn every_packaged_transition_combines_across_its_progress_range() {
+    if !heavy_suite_runs() {
+        return;
+    }
     let Some(mut gpu) = gpu() else { return };
     let red = solid(4, 4, [255, 0, 0, 255]);
     let blue = solid(4, 4, [0, 0, 255, 255]);
@@ -1152,6 +1177,9 @@ fn every_packaged_transition_combines_across_its_progress_range() {
 /// anyway. Over two busy pictures, so a slide or a zoom moves something.
 #[test]
 fn halfway_through_a_packaged_transition_is_not_a_dissolve() {
+    if !heavy_suite_runs() {
+        return;
+    }
     let Some(mut gpu) = gpu() else { return };
     let (width, height) = (64, 36);
     let from = gradient(width, height);
@@ -1802,6 +1830,9 @@ fn near(got: [f32; 4], want: [f32; 4], tolerance: f32) -> bool {
 /// through its shader comes out as the probe pins, in floats.
 #[test]
 fn every_package_probe_holds() {
+    if !heavy_suite_runs() {
+        return;
+    }
     let Some(mut gpu) = heavy_gpu() else { return };
     let mut failures = Vec::new();
     let mut probed = 0;
@@ -1935,6 +1966,9 @@ fn a_scene_linear_pass_mixes_by_intensity_in_light() {
 /// light that went in brighter should.
 #[test]
 fn every_look_carries_a_highlight_past_white() {
+    if !heavy_suite_runs() {
+        return;
+    }
     let Some(mut gpu) = gpu() else { return };
     let luma = |c: [f32; 4]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
     let mut clipped = Vec::new();
@@ -2195,6 +2229,9 @@ fn measured(
 /// transparent band whose colour must not bleed into anything.
 #[test]
 fn the_gaussian_blur_is_a_direct_gaussian() {
+    if !heavy_suite_runs() {
+        return;
+    }
     const PEAK: f64 = 6.0;
     let Some(mut gpu) = heavy_gpu() else { return };
     let blur = concat_effects::Catalogue::builtin()
@@ -2365,6 +2402,9 @@ fn a_table_is_read_in_its_space_and_carried_past_its_ends() {
 /// columns and at a slant, from its shortest streak to its longest.
 #[test]
 fn a_motion_blur_is_a_gaussian_along_its_line() {
+    if !heavy_suite_runs() {
+        return;
+    }
     const PEAK: f64 = 6.0;
     let Some(mut gpu) = gpu() else { return };
     let blur = concat_effects::Catalogue::builtin()
@@ -2426,6 +2466,9 @@ fn a_motion_blur_is_a_gaussian_along_its_line() {
 /// grazes a dot six times white.
 #[test]
 fn a_zoom_blur_is_its_scales_summed() {
+    if !heavy_suite_runs() {
+        return;
+    }
     const PEAK: f64 = 6.0;
     let Some(mut gpu) = gpu() else { return };
     let zoom = concat_effects::Catalogue::builtin()

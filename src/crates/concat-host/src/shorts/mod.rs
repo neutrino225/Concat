@@ -18,11 +18,16 @@
 //! A Short is also a timeline of its own: [`create`] copies a stretch of
 //! the edit into a new portrait timeline, which then exports alone.
 
-use concat_doc::commands::{Command, HAIR, ItemPatch, KeyProperty};
+use concat_doc::commands::{Command, HAIR, ItemPatch, KeyProperty, made};
+use concat_doc::id::AnyId;
 use concat_doc::model::{
-    Background, Content, Ease, Frame, Item, ItemId, MediaKind, Model, SequenceId, Take,
+    Background, Color, Content, Ease, Edge, Frame, Item, ItemId, MediaKind, Model, SequenceId,
+    Take, TextAlign, TextCase, Title,
 };
-use concat_doc::{Tick, TickDur};
+use concat_doc::{Document, TICKS_PER_SECOND, Tick, TickDur, TickLen};
+
+pub mod queue;
+pub mod templates;
 
 #[cfg(test)]
 mod tests;
@@ -285,24 +290,78 @@ fn finite_or(value: f64, or: f64) -> f64 {
 pub enum Layout {
     /// The picture fills the frame, showing a window of it.
     Crop(Window),
-    /// The whole picture across the frame over its own blurred copy.
-    FitBlur {
-        /// How soft the copy behind is, 0 to 1.
-        blur: f64,
-        /// A factor over the fitted size, 1 to 8: a little above 1 trims
-        /// the picture's sides.
-        zoom: f64,
+    /// The picture at any size, from half the frame's width up, over a
+    /// fill: its own blurred copy, an ambient glow of it, or one colour.
+    Fit {
+        /// What fills the frame around the picture.
+        fill: Fill,
+        /// A factor over the fitted size, [`MIN_SIZE`] to 8: 1 is the
+        /// whole picture across the frame, below 1 leaves room all round,
+        /// a little above 1 trims the picture's sides.
+        size: f64,
         /// Down from centred as a share of the frame's height, -0.5 to
-        /// 0.5: below zero lifts the picture to leave room for a title.
+        /// 0.5: below zero lifts the picture, above lowers it to leave
+        /// room for a hook.
         shift_y: f64,
+        /// A line round the picture, or none.
+        edge: Option<Edge>,
     },
     /// The picture as Concat first places it: fitted, centred, its
     /// background the timeline's.
     Off,
 }
 
-/// The blur a Fit + blur layout takes when none is given.
+/// What fills the frame around a picture in the [`Layout::Fit`] layout.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Fill {
+    /// The picture's own copy, enlarged to cover and blurred, 0 to 1.
+    Blur(f64),
+    /// The picture's own copy spread wider, darkened and its colours
+    /// lifted (see [`Background::Ambient`]), 0 to 1.
+    Ambient(f64),
+    /// One colour.
+    Colour(Color),
+}
+
+impl Fill {
+    /// The clip background that draws it, its softness held to 0 to 1.
+    pub fn background(&self) -> Background {
+        let soft = |amount: f64| finite_or(amount, DEFAULT_BLUR).clamp(0.0, 1.0);
+        match *self {
+            Fill::Blur(amount) => Background::Blur {
+                amount: soft(amount),
+            },
+            Fill::Ambient(amount) => Background::Ambient {
+                amount: soft(amount),
+            },
+            Fill::Colour(colour) => Background::Color(Color { a: 255, ..colour }),
+        }
+    }
+
+    /// The fill a clip background draws, if it is one.
+    pub fn of(background: &Background) -> Option<Fill> {
+        match background {
+            Background::Blur { amount } => Some(Fill::Blur(*amount)),
+            Background::Ambient { amount } => Some(Fill::Ambient(*amount)),
+            Background::Color(colour) => Some(Fill::Colour(*colour)),
+            _ => None,
+        }
+    }
+}
+
+/// The blur or glow a Fit layout takes when none is given.
 pub const DEFAULT_BLUR: f64 = 0.6;
+
+/// The colour an edge line takes when none is given: a hot orange.
+pub const DEFAULT_EDGE_COLOUR: Color = Color::rgb(0xff, 0x5a, 0x1f);
+
+/// The thickness an edge line takes when none is given, as a share of the
+/// frame's height: about 6 pixels on a 1920-high Short.
+pub const DEFAULT_EDGE_WIDTH: f64 = 0.003;
+
+/// The smallest a picture may be in the Fit layout, over its fitted size:
+/// half the frame's width for a landscape picture in a portrait frame.
+pub const MIN_SIZE: f64 = 0.5;
 
 /// A layout's edit and the clips it left alone.
 #[derive(Clone, PartialEq, Debug)]
@@ -353,13 +412,13 @@ pub fn layout(model: &Model, items: &[ItemId], layout: &Layout) -> Applied {
                     continue;
                 }
             },
-            Layout::FitBlur { zoom, shift_y, .. } => {
+            Layout::Fit { size, shift_y, .. } => {
                 if let Err(skip) = is_picture(model, item) {
                     skipped.push((item, skip));
                     continue;
                 }
                 Placement {
-                    scale: finite_or(*zoom, 1.0).clamp(1.0, MOST_SCALE),
+                    scale: finite_or(*size, 1.0).clamp(MIN_SIZE, MOST_SCALE),
                     offset_x: 0.0,
                     offset_y: finite_or(*shift_y, 0.0).clamp(-0.5, 0.5),
                 }
@@ -388,16 +447,15 @@ pub fn layout(model: &Model, items: &[ItemId], layout: &Layout) -> Applied {
             stretch_x: Some(1.0),
             stretch_y: Some(1.0),
         });
-        let background = match layout {
-            Layout::FitBlur { blur, .. } => Some(Background::Blur {
-                amount: finite_or(*blur, DEFAULT_BLUR).clamp(0.0, 1.0),
-            }),
-            Layout::Crop(_) | Layout::Off => None,
+        let (background, edge) = match layout {
+            Layout::Fit { fill, edge, .. } => (Some(fill.background()), *edge),
+            Layout::Crop(_) | Layout::Off => (None, None),
         };
         commands.push(Command::UpdateClip {
             item,
             patch: ItemPatch {
                 background: Some(background),
+                edge: Some(edge),
                 ..ItemPatch::default()
             },
         });
@@ -421,14 +479,16 @@ fn is_picture(model: &Model, item: ItemId) -> Result<(), Skip> {
 pub enum Read {
     /// Filling the frame, showing this window.
     Crop(Window),
-    /// The whole picture over its blurred copy.
-    FitBlur {
-        /// How soft the copy is.
-        blur: f64,
+    /// The picture at some size over a fill of its own.
+    Fit {
+        /// What fills around it.
+        fill: Fill,
         /// Its scale.
-        zoom: f64,
+        size: f64,
         /// Its offset down.
         shift_y: f64,
+        /// The line round it, if any.
+        edge: Option<Edge>,
     },
     /// Fitted and centred, with the timeline's background.
     Off,
@@ -464,11 +524,12 @@ pub fn read(model: &Model, item: ItemId, at: Tick) -> Result<Read, Skip> {
         number(KeyProperty::OffsetX),
         number(KeyProperty::OffsetY),
     );
-    if let Some(Background::Blur { amount }) = &clip.picture.background {
-        return Ok(Read::FitBlur {
-            blur: *amount,
-            zoom: scale,
+    if let Some(fill) = clip.picture.background.as_ref().and_then(Fill::of) {
+        return Ok(Read::Fit {
+            fill,
+            size: scale,
             shift_y: offset_y,
+            edge: clip.picture.edge,
         });
     }
     let plain = (number(KeyProperty::StretchX) - 1.0).abs() < CLOSE
@@ -801,7 +862,7 @@ pub fn next_name(model: &Model) -> String {
 
 /// The edit that makes a Short: the stretch `from` to `to` of `sequence`
 /// copied into a new timeline in `frame`, named `name` or the next
-/// "Short N", shown in a tab of its own. Its clips keep the edit's
+/// "Short N", shown in a tab of its own when `show`. Its clips keep the edit's
 /// placement until a layout is given to [`pictures_of`] them; they are
 /// new ids, so that is an edit of its own.
 pub fn create(
@@ -811,6 +872,7 @@ pub fn create(
     to: Tick,
     frame: Frame,
     name: Option<&str>,
+    show: bool,
 ) -> Command {
     let name = name
         .map(str::trim)
@@ -821,7 +883,172 @@ pub fn create(
         span: Some((from, to)),
         frame: Some(frame),
         name: Some(name),
+        show,
     }
+}
+
+/// Where a new Short goes: shown, put in the Shorts queue, or both.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Placing {
+    /// Shown in a tab of its own, and not queued.
+    Show,
+    /// Into the Shorts queue only: what shows stays as it was.
+    Queue,
+    /// Into the Shorts queue, and shown.
+    QueueAndShow,
+}
+
+impl Placing {
+    fn shows(self) -> bool {
+        self != Placing::Queue
+    }
+    fn queues(self) -> bool {
+        self != Placing::Show
+    }
+}
+
+/// How a new Short is dressed: a template's whole look, or one layout.
+#[derive(Clone, Copy, Debug)]
+pub enum Styling<'a> {
+    /// The template's layout and colour looks, and its hook's style.
+    Template(&'a templates::ShortTemplate),
+    /// One layout on every picture; [`Layout::Off`] leaves the copy as
+    /// the edit placed it.
+    Layout(Layout),
+}
+
+/// A hook to put on a Short. Its style and length are the template's when
+/// it gives none, and Bold for [`DEFAULT_HOOK_SECONDS`] without either.
+#[derive(Clone, Copy, Debug)]
+pub struct HookAsk<'a> {
+    /// The words; blank asks for no hook.
+    pub text: &'a str,
+    /// The look of the title.
+    pub style: Option<HookStyle>,
+    /// How long it stays, in seconds.
+    pub seconds: Option<f64>,
+}
+
+/// A new Short, worked out by [`make`] but not yet made.
+#[derive(Debug)]
+pub struct Made {
+    /// The copy, its look and its hook as one batch: one undo step.
+    pub command: Command,
+    /// The timeline the batch makes.
+    pub short: SequenceId,
+    /// Its clips that show a picture.
+    pub pictures: Vec<ItemId>,
+    /// The pictures the layout passed over, and why.
+    pub skipped: Vec<(ItemId, Skip)>,
+    /// The hook the batch adds, if it adds one.
+    pub hook: Option<ItemId>,
+}
+
+/// New Short as one step: the stretch `from` to `to` of `sequence` copied
+/// into a timeline of its own ([`create`]), dressed by `styling`, and given
+/// `hook`. Each part is worked out on a scratch copy of `document` that
+/// the parts before it were made on, so the hook is measured against the
+/// picture as the layout sizes it, and the three come back as one batch:
+/// one undo step, and when any part is refused, nothing is made. A batch
+/// makes the ids its scratch run did, since a document mints them in
+/// order. Refused when the Short has pictures and none can take the
+/// layout - their sizes were never read, say. `placing` says whether it
+/// is shown, queued, or both; a queued Short remembers where it was cut
+/// from, its hook and its template.
+#[allow(clippy::too_many_arguments)]
+pub fn make(
+    document: &Document<Model>,
+    sequence: SequenceId,
+    (from, to): (Tick, Tick),
+    frame: Frame,
+    name: Option<&str>,
+    styling: Styling<'_>,
+    hook: Option<HookAsk<'_>>,
+    placing: Placing,
+) -> Result<Made, String> {
+    let copy = create(document, sequence, from, to, frame, name, placing.shows());
+    let (mut after, copied) = made(document, &copy).map_err(|why| why.to_string())?;
+    let short = copied
+        .created
+        .and_then(AnyId::typed::<SequenceId>)
+        .ok_or_else(|| "The Short was not made.".to_owned())?;
+    let pictures = pictures_of(&after, short);
+    let (dressed, part) = match styling {
+        Styling::Template(template) => (
+            Some(templates::look(&after, short, template)),
+            template.hook,
+        ),
+        Styling::Layout(Layout::Off) => (None, None),
+        Styling::Layout(chosen) => (Some(layout(&after, &pictures, &chosen)), None),
+    };
+    let mut commands = vec![copy];
+    let mut skipped = Vec::new();
+    if let Some(dressed) = dressed {
+        if !pictures.is_empty() && dressed.skipped.len() == pictures.len() {
+            let reasons: Vec<String> = dressed
+                .skipped
+                .iter()
+                .map(|(item, why)| format!("{item}: {why}"))
+                .collect();
+            return Err(format!(
+                "None of the Short's clips can take a vertical layout ({}).",
+                reasons.join("; ")
+            ));
+        }
+        after = made(&after, &dressed.command)
+            .map_err(|why| why.to_string())?
+            .0;
+        skipped = dressed.skipped;
+        commands.push(dressed.command);
+    }
+    let mut hooked = None;
+    if let Some(ask) = hook
+        && let Some(command) = hook_for(&after, short, ask, part)?
+    {
+        let (_, applied) = made(&after, &command).map_err(|why| why.to_string())?;
+        hooked = applied.created.and_then(AnyId::typed::<ItemId>);
+        commands.push(command);
+    }
+    if placing.queues() {
+        commands.push(Command::QueueShort {
+            sequence: short,
+            source: Some((sequence, from)),
+            hook: hooked,
+            template: match styling {
+                Styling::Template(template) => Some(template.id.clone()),
+                Styling::Layout(_) => None,
+            },
+        });
+    }
+    Ok(Made {
+        command: Command::Batch { commands },
+        short,
+        pictures,
+        skipped,
+        hook: hooked,
+    })
+}
+
+/// The hook `ask` puts on `sequence`, in its own style and length or else
+/// `part`'s, or none for blank words.
+pub(crate) fn hook_for(
+    model: &Model,
+    sequence: SequenceId,
+    ask: HookAsk<'_>,
+    part: Option<templates::HookPart>,
+) -> Result<Option<Command>, String> {
+    if ask.text.trim().is_empty() {
+        return Ok(None);
+    }
+    let style = ask
+        .style
+        .or(part.map(|part| part.style))
+        .unwrap_or(HookStyle::Bold);
+    let seconds = ask
+        .seconds
+        .or(part.map(|part| part.seconds))
+        .unwrap_or(DEFAULT_HOOK_SECONDS);
+    hook(model, sequence, ask.text, style, Some(seconds)).map(Some)
 }
 
 /// The clips on `sequence` that show a file's picture: the ones a
@@ -846,4 +1073,187 @@ pub fn pictures_of(model: &Model, sequence: SequenceId) -> Vec<ItemId> {
                 .is_some_and(|clip| picture_file(model, clip).is_ok())
         })
         .collect()
+}
+
+// ----- hooks ----------------------------------------------------------------
+
+/// How a hook title looks. Each is centred, wraps at most of the frame's
+/// width, and is bold enough to read on a phone at a glance.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum HookStyle {
+    /// White capitals in Anton, outlined in black, with a shadow.
+    #[default]
+    Bold,
+    /// Black words in Archivo Black on a yellow plate.
+    Plate,
+    /// Yellow capitals in Anton with a thick black outline.
+    Pop,
+    /// White Anton with a black outline and a shadow, in the casing typed:
+    /// "bad timing..." stays as it is.
+    Classic,
+}
+
+impl HookStyle {
+    /// The name a style goes by, the one [`HookStyle::named`] reads.
+    pub fn name(self) -> &'static str {
+        match self {
+            HookStyle::Bold => "bold",
+            HookStyle::Plate => "plate",
+            HookStyle::Pop => "pop",
+            HookStyle::Classic => "classic",
+        }
+    }
+
+    /// The style a name gives: `bold`, `plate`, `pop` or `classic`.
+    pub fn named(name: &str) -> Option<HookStyle> {
+        match name {
+            "bold" => Some(HookStyle::Bold),
+            "plate" => Some(HookStyle::Plate),
+            "pop" => Some(HookStyle::Pop),
+            "classic" => Some(HookStyle::Classic),
+            _ => None,
+        }
+    }
+
+    /// The title these words make in this style.
+    pub fn title(self, text: &str) -> Title {
+        let yellow = Color::rgb(0xff, 0xd6, 0x00);
+        let base = Title {
+            content: text.to_owned(),
+            font_size: HOOK_SIZE,
+            font_weight: 400.0,
+            align: TextAlign::Center,
+            line_height: 1.1,
+            max_width: 0.88,
+            ..Title::default()
+        };
+        match self {
+            HookStyle::Bold => Title {
+                font_family: "Anton".to_owned(),
+                case: TextCase::Upper,
+                color: Color::WHITE,
+                stroke_color: Color::BLACK,
+                stroke_width: 0.006,
+                shadow: true,
+                ..base
+            },
+            HookStyle::Plate => Title {
+                font_family: "Archivo Black".to_owned(),
+                font_size: HOOK_SIZE * 0.8,
+                color: Color::BLACK,
+                shadow: false,
+                plate: Some(yellow),
+                ..base
+            },
+            HookStyle::Classic => Title {
+                font_family: "Anton".to_owned(),
+                font_size: HOOK_SIZE * 1.1,
+                color: Color::WHITE,
+                stroke_color: Color::BLACK,
+                stroke_width: 0.007,
+                shadow: true,
+                ..base
+            },
+            HookStyle::Pop => Title {
+                font_family: "Anton".to_owned(),
+                case: TextCase::Upper,
+                color: yellow,
+                stroke_color: Color::BLACK,
+                stroke_width: 0.011,
+                shadow: true,
+                ..base
+            },
+        }
+    }
+}
+
+/// How long a hook stays up when no length is given, in seconds.
+pub const DEFAULT_HOOK_SECONDS: f64 = 3.0;
+
+/// A hook's cap height, as a share of the frame's height.
+const HOOK_SIZE: f64 = 0.055;
+
+/// Where a hook sits, down from centred, when no room shows above the
+/// picture: the upper part of the frame, clear of the phone's own top bar.
+const HOOK_HIGH: f64 = -0.36;
+
+/// The least room above the picture, as a share of the frame's height, in
+/// which a hook is set: less, and it goes over the picture instead.
+const HOOK_ROOM: f64 = 1.0 / 8.0;
+
+/// The edit that puts a hook on `sequence`: `text` as a title from its
+/// very start for `seconds` (three when none, and no longer than the
+/// timeline), above everything on it. It sits in the room above the first
+/// picture when the picture leaves enough there, as a Fit layout made
+/// smaller or lifted does, and high in the frame otherwise.
+pub fn hook(
+    model: &Model,
+    sequence: SequenceId,
+    text: &str,
+    style: HookStyle,
+    seconds: Option<f64>,
+) -> Result<Command, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("A hook needs some words.".to_owned());
+    }
+    if model.sequences.get(sequence).is_none() {
+        return Err("No such timeline.".to_owned());
+    }
+    let len = hook_len(model, sequence, seconds.unwrap_or(DEFAULT_HOOK_SECONDS))?;
+    // Its own top lane, so the hook lands on `sequence` whether or not it
+    // is the timeline showing; a busy lane gives one above it.
+    let lane = model.lanes.index().of(sequence).map(|(id, _)| id).last();
+    Ok(Command::AddTextClip {
+        start: Tick::ZERO,
+        len: Some(len),
+        lane,
+        above: true,
+        offset_y: Some(hook_height(model, sequence)),
+        title: Some(style.title(text)),
+    })
+}
+
+/// How long a hook of `seconds` is on `sequence`: no longer than it.
+pub(crate) fn hook_len(
+    model: &Model,
+    sequence: SequenceId,
+    seconds: f64,
+) -> Result<TickLen, String> {
+    if !seconds.is_finite() || seconds <= 0.0 {
+        return Err("A hook's length must be above zero seconds.".to_owned());
+    }
+    let mut ticks = (seconds * TICKS_PER_SECOND as f64).round() as i64;
+    let end = model.end_of(sequence).get();
+    if end > 0 {
+        ticks = ticks.min(end);
+    }
+    TickLen::new(ticks.max(1))
+        .ok_or_else(|| "A hook's length must be above zero seconds.".to_owned())
+}
+
+/// Where a hook goes on `sequence`, down from centred: in the middle of
+/// the room above its first picture, or high in the frame.
+fn hook_height(model: &Model, sequence: SequenceId) -> f64 {
+    let first = pictures_of(model, sequence)
+        .into_iter()
+        .filter_map(|item| Some((item, model.items.get(item)?)))
+        .min_by_key(|(_, clip)| clip.start);
+    let Some((item, clip)) = first else {
+        return HOOK_HIGH;
+    };
+    let Ok(fit) = fit_of(model, item) else {
+        return HOOK_HIGH;
+    };
+    let (_, fitted_h) = fit.fitted();
+    let (_, frame_h) = fit.frame;
+    let (_, base_y) = fit.base_centre();
+    let scale = value_at(clip, KeyProperty::Scale, clip.offset);
+    let offset_y = value_at(clip, KeyProperty::OffsetY, clip.offset);
+    let top = base_y / frame_h + offset_y - fitted_h * scale / frame_h / 2.0;
+    if top >= HOOK_ROOM {
+        top / 2.0 - 0.5
+    } else {
+        HOOK_HIGH
+    }
 }

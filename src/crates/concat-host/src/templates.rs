@@ -22,7 +22,7 @@
 
 use std::path::{Path, PathBuf};
 
-use concat_doc::commands::{self, Command};
+use concat_doc::commands::{self, ClipMove, Command};
 use concat_doc::model::{Frame, Media, MediaId, Model};
 use concat_doc::{Document, Origin};
 use serde::{Deserialize, Serialize};
@@ -55,6 +55,10 @@ pub struct TemplateInfo {
     pub slots: Vec<SlotInfo>,
     /// Whether the bundle carries a poster.
     pub has_poster: bool,
+    /// Whether a slot takes the length of the file put in it, what comes
+    /// after it on the timeline moving to suit, rather than keeping the
+    /// template's length.
+    pub fit_slots: bool,
 }
 
 /// One placeholder the user's media will replace.
@@ -90,6 +94,9 @@ struct Manifest {
     height: u32,
     rate_num: i64,
     rate_den: i64,
+    /// Slots take their file's length; absent in bundles from before.
+    #[serde(default)]
+    fit_slots: bool,
 }
 
 /// Where the library lives under the config directory.
@@ -101,13 +108,15 @@ pub fn templates_dir(config: &Path) -> PathBuf {
 ///
 /// `project_path` is where the document's media paths currently resolve; it
 /// also donates the poster frame. Refuses a name that already exists rather
-/// than overwriting someone's work.
+/// than overwriting someone's work. With `fit_slots`, a project made from
+/// it lets each slot take the length of the file put in it.
 pub fn save(
     config: &Path,
     document: &Document<Model>,
     frame: &Frame,
     project_path: &str,
     name: &str,
+    fit_slots: bool,
 ) -> Result<TemplateInfo, String> {
     let root = templates_dir(config).join(projects::folder_name(name));
     if root.join(MANIFEST).exists() {
@@ -154,6 +163,7 @@ pub fn save(
             height: frame.height.get(),
             rate_num: i64::from(frame.rate.num()),
             rate_den: i64::from(frame.rate.den()),
+            fit_slots,
         },
     )?;
     concat_doc::save::save_document(&root.join(DOCUMENT), &packed)
@@ -246,6 +256,7 @@ fn read_info(root: &Path) -> Result<TemplateInfo, String> {
         rate_den: manifest.rate_den,
         slots: slots_of(&document),
         has_poster: root.join(POSTER).exists(),
+        fit_slots: manifest.fit_slots,
     })
 }
 
@@ -370,16 +381,44 @@ pub fn instantiate(
     // project does: its links read as links to the stand-ins.
     document = crate::session::upgrade_links(document).0;
     if !fills.is_empty() {
-        let fill = Command::Batch {
-            commands: fills
-                .into_iter()
-                .map(|fill| Command::FillSlot {
-                    media: fill.media_id,
-                    file: fill.item,
-                })
-                .collect(),
-        };
-        document = commands::made(&document, &fill)
+        // Slots that fit their files: each clip of one is trimmed at its
+        // tail to the file's end, rippling, so what followed it - an end
+        // title, the next part - moves with it. The trim stops at the
+        // source's end either way, so a huge reach lands on it exactly,
+        // longer or shorter. A file whose length is unknown keeps the
+        // template's.
+        let fitted: Vec<MediaId> = fills
+            .iter()
+            .filter(|fill| info.fit_slots && fill.item.length.is_some())
+            .map(|fill| fill.media_id)
+            .collect();
+        // The trims ride in the same batch as the fills: a file shorter
+        // than its slot leaves the clip past its end until it is trimmed,
+        // and the document is checked once, at the end.
+        let trims = fit_slots(document.tables(), &fitted);
+        let mut commands: Vec<Command> = fills
+            .into_iter()
+            .map(|fill| Command::FillSlot {
+                media: fill.media_id,
+                file: fill.item,
+            })
+            .chain(trims)
+            .collect();
+        // A ripple moves the slot's own lane, and the others only when the
+        // timeline's lanes are linked and the slot is on the first: what
+        // it left behind is moved after it here, measured on a scratch run.
+        if !fitted.is_empty() {
+            let rippled = commands::made(
+                &document,
+                &Command::Batch {
+                    commands: commands.clone(),
+                },
+            )
+            .map_err(|error| format!("could not fill the template: {error}"))?
+            .0;
+            commands.extend(follow_slots(document.tables(), rippled.tables(), &fitted));
+        }
+        document = commands::made(&document, &Command::Batch { commands })
             .map_err(|error| format!("could not fill the template: {error}"))?
             .0;
     }
@@ -394,6 +433,81 @@ pub fn instantiate(
     }
 
     Ok(project)
+}
+
+/// The trims that fit each clip of the `slots` to its file once filled:
+/// the tail pulled with ripple to the source's end, the last clip on the
+/// timeline first, so one trim never moves a clip still to be trimmed.
+fn fit_slots(model: &Model, slots: &[MediaId]) -> Vec<Command> {
+    let mut clips: Vec<(concat_doc::Tick, concat_doc::model::ItemId)> = slots
+        .iter()
+        .flat_map(|media| model.items.index().using_media(*media))
+        .filter_map(|id| Some((model.items.get(id)?.start, id)))
+        .collect();
+    clips.sort_by_key(|(start, _)| std::cmp::Reverse(*start));
+    clips.dedup_by_key(|(_, id)| *id);
+    // Far past any file: the trim holds at the source's end, either way.
+    let reach = concat_doc::TickDur::new(concat_doc::TICKS_PER_SECOND * 60 * 60 * 24);
+    clips
+        .into_iter()
+        .map(|(_, item)| Command::TrimClip {
+            item,
+            edge: commands::Edge::Tail,
+            delta: reach,
+            ripple: true,
+        })
+        .collect()
+}
+
+/// The moves that finish fitting `slots`: every clip on a slot's timeline
+/// that starts at or after a slot's old end goes as far as those slots grew
+/// or shrank, on whatever lane it is. [`fit_slots`]'s ripples move most of
+/// them already (`after` is the document once they ran); a clip they left
+/// behind - on another lane when the lanes are not linked, or when the
+/// slot is not on the first lane - is moved here, so an end title or a
+/// call to action keeps its place against the slots. None when the
+/// ripples moved everything.
+fn follow_slots(before: &Model, after: &Model, slots: &[MediaId]) -> Vec<Command> {
+    let sequence_of = |model: &Model, item: &concat_doc::model::Item| {
+        model.lanes.get(item.lane).map(|lane| lane.sequence)
+    };
+    // Each slot clip: its timeline, where it ended, and how much longer it
+    // is now, in ticks.
+    let grown: Vec<_> = slots
+        .iter()
+        .flat_map(|media| before.items.index().using_media(*media))
+        .filter_map(|id| {
+            let was = before.items.get(id)?;
+            let now = after.items.get(id)?;
+            let change = now.len.get() - was.len.get();
+            Some((id, sequence_of(before, was)?, was.end()?, change))
+        })
+        .filter(|(_, _, _, change)| *change != 0)
+        .collect();
+    let moves: Vec<ClipMove> = before
+        .items
+        .iter()
+        .filter_map(|(id, was)| {
+            let sequence = sequence_of(before, was)?;
+            let shift: i64 = grown
+                .iter()
+                .filter(|(slot, on, end, _)| *slot != id && *on == sequence && *end <= was.start)
+                .map(|(_, _, _, change)| change)
+                .sum();
+            let now = after.items.get(id)?;
+            let wanted = concat_doc::Tick::new(was.start.get() + shift);
+            (now.start != wanted).then_some(ClipMove {
+                item: id,
+                start: wanted,
+                lane: None,
+            })
+        })
+        .collect();
+    if moves.is_empty() {
+        Vec::new()
+    } else {
+        vec![Command::MoveClips { moves }]
+    }
 }
 
 fn copy_assets(from: &Path, to: &Path) -> Result<(), String> {
@@ -513,6 +627,7 @@ mod tests {
             &hd(),
             &project.to_string_lossy(),
             "Beat Intro",
+            false,
         )
         .expect("saves");
         assert_eq!(info.name, "Beat Intro");
@@ -524,7 +639,8 @@ mod tests {
                 &doc.0,
                 &hd(),
                 &project.to_string_lossy(),
-                "Beat Intro"
+                "Beat Intro",
+                false,
             )
             .is_err(),
             "the same name again is refused, not overwritten"
@@ -562,5 +678,85 @@ mod tests {
         let clip: ItemId = opened.items.index().using_media(a).next().expect("a clip");
         let clip = opened.items.get(clip).expect("there");
         assert_eq!(clip.start, at(0.0));
+    }
+
+    #[test]
+    fn a_fitted_slot_takes_its_files_length_and_what_follows_moves() {
+        let scratch = tempfile::tempdir().expect("scratch");
+        let config = scratch.path().join("config");
+        let project = scratch.path().join("project");
+        std::fs::create_dir_all(&project).expect("scratch dirs");
+        let end = project.join("end.mp4");
+        std::fs::write(&end, b"not really a video").expect("writes");
+        // The match clip's slot, 0 to 4 s; the end card after it on the
+        // same lane, and a title-like overlay at 4 s on the lane above.
+        let (mut doc, a, b) = template_document();
+        doc.apply(Command::SetMediaPlaceholder {
+            media: b,
+            placeholder: false,
+        });
+        doc.apply(Command::UpdateMediaPath {
+            media: b,
+            path: end.to_string_lossy().into_owned(),
+        });
+        doc.apply(Command::AddClipAtFirstFree {
+            media: b,
+            start: at(4.0),
+        });
+        let location = scratch.path().join("projects");
+        std::fs::create_dir_all(&location).expect("scratch dir");
+        // Linked lanes ripple the lane above too; unlinked, the move after
+        // the ripple does it.
+        let sequence = doc.0.view.showing.expect("a timeline");
+        for linked in [true, false] {
+            doc.apply(Command::SetTimelineLinkage {
+                sequence,
+                on: linked,
+            });
+            let info = save(
+                &config,
+                &doc.0,
+                &hd(),
+                &project.to_string_lossy(),
+                if linked { "Match" } else { "Unlinked" },
+                true,
+            )
+            .expect("saves");
+            assert!(info.fit_slots);
+            for (name, seconds) in [("Longer", 9.0), ("Shorter", 2.5)] {
+                let name = format!("{name} {linked}");
+                let name = name.as_str();
+                let made = instantiate(
+                    &info.path,
+                    &location.to_string_lossy(),
+                    name,
+                    vec![fill(a, "/mine/match.mp4", seconds)],
+                )
+                .expect("instantiates");
+                let opened = crate::session::read_document(Path::new(&made.path))
+                    .expect("reads back")
+                    .expect("a document");
+                let slot: ItemId = opened.items.index().using_media(a).next().expect("a clip");
+                let slot = opened.items.get(slot).expect("there");
+                assert_eq!(slot.start, at(0.0));
+                assert_eq!(
+                    slot.start + slot.len,
+                    at(seconds),
+                    "{name}: the slot fits its file"
+                );
+                let mut after: Vec<_> = opened
+                    .items
+                    .index()
+                    .using_media(b)
+                    .map(|id| opened.items.get(id).expect("there").start)
+                    .collect();
+                after.sort();
+                assert_eq!(
+                    after,
+                    [at(seconds), at(seconds)],
+                    "{name}: both moved with it"
+                );
+            }
+        }
     }
 }

@@ -122,6 +122,7 @@ pub fn scoped(
         span: Some((start, end)),
         frame: None,
         name: None,
+        show: true,
     };
     let outcome = run(&document, &command, Origin(0)).map_err(|error| error.to_string())?;
     let document = match outcome.commit {

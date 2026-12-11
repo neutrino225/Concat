@@ -1259,6 +1259,7 @@ export component BackgroundRows inherits VerticalLayout {
         I18n.t("clipInspector.backgroundBlur"),
         I18n.t("common.color"),
         I18n.t("clipInspector.backgroundImage"),
+        I18n.t("clipInspector.backgroundAmbient"),
     ];
 
     Row {
@@ -1276,7 +1277,7 @@ export component BackgroundRows inherits VerticalLayout {
         }
     }
 
-    if root.kind == 1: Param {
+    if root.kind == 1 || root.kind == 4: Param {
         label: I18n.t("clipInspector.softness");
         value <=> root.amount;
         minimum: 0;
@@ -1867,6 +1868,17 @@ export component VideoPanel inherits VerticalLayout {
                 label: I18n.t("clipInspector.flipVertical");
                 checked: root.selected.flip-v;
                 toggled(on) => { root.set(ClipField.flip-v, on ? 1 : 0); root.commit(); }
+            }
+
+            // A template's slot: the file a person brings their own for
+            // when a project is made from the template saved from this.
+            if root.selected.can-slot: SwitchRow {
+                label: I18n.t("clipInspector.templateSlot");
+                checked: root.selected.template-slot;
+                toggled(on) => { root.set(ClipField.template-slot, on ? 1 : 0); }
+            }
+            if root.selected.can-slot && root.selected.template-slot: Note {
+                text: I18n.t("clipInspector.templateSlotNote");
             }
         }
     }

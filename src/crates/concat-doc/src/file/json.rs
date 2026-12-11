@@ -552,7 +552,7 @@ mod tests {
     }
 
     proptest::proptest! {
-        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(4000))]
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(crate::test_cases(4000)))]
 
         /// Short texts of the characters JSON is made of: what one parser
         /// takes, so does the other.

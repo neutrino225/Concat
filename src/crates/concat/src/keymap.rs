@@ -132,6 +132,24 @@ pub const ACTIONS: &[Action] = &[
         id: "split-tool",
         defaults: &["b"],
     },
+    // In and Out: the stretch a Short is made from, or a range exported.
+    Action {
+        id: "mark-in",
+        defaults: &["i"],
+    },
+    Action {
+        id: "mark-out",
+        defaults: &["o"],
+    },
+    Action {
+        id: "clear-marks",
+        defaults: &["alt+x"],
+    },
+    // The stretch In to Out, or the selection, into the Shorts queue.
+    Action {
+        id: "add-to-queue",
+        defaults: &["shift+q"],
+    },
     Action {
         id: "mute",
         defaults: &["m"],
@@ -231,6 +249,10 @@ pub fn name(id: &str) -> String {
         "delete-left" => i18n::t("shortcuts.deleteLeft"),
         "delete-right" => i18n::t("shortcuts.deleteRight"),
         "split-tool" => i18n::t("shortcuts.splitTool"),
+        "mark-in" => i18n::t("shortcuts.markIn"),
+        "mark-out" => i18n::t("shortcuts.markOut"),
+        "clear-marks" => i18n::t("shortcuts.clearMarks"),
+        "add-to-queue" => i18n::t("shortcuts.addToQueue"),
         "mute" => i18n::t("studio.mute"),
         "pan" => i18n::t("shortcuts.pan"),
         "snap" => i18n::t("common.snapToEdges"),
@@ -652,7 +674,9 @@ mod tests {
         assert_eq!(resolve(&prefs, "ctrl+,"), Some("settings"));
         // Unmapped, so nothing takes it.
         assert_eq!(resolve(&prefs, "ctrl+h"), None);
-        assert_eq!(resolve(&prefs, "shift+q"), None);
+        assert_eq!(resolve(&prefs, "shift+e"), None);
+        // Shift with Q queues a Short; Q alone still deletes left.
+        assert_eq!(resolve(&prefs, "shift+q"), Some("add-to-queue"));
     }
 
     #[test]

@@ -18,7 +18,7 @@ import { PaneKind } from "workspace/pane-switcher.slint";
 import { MenuItemData } from "primitives/context-menu.slint";
 import {
     ClipData, ClipField, ClipTextField, DropData, SelectedClipData, SelectedTransitionData,
-    StageGuideData, StageItemData, TimelineTabData, TimelineTool, TrackData,
+    ReviewData, ShortRowData, StageGuideData, StageItemData, TimelineTabData, TimelineTool, TrackData,
     TrackSize,
 } from "timeline/model.slint";
 
@@ -131,7 +131,7 @@ export global Editor {
     /// itself picked while it is.
     in-out property <string> library-audition;
     callback library-apply-audio(effect-id: string);
-    callback library-save-template();
+    callback library-save-template(fit-slots: bool);
     callback library-use-template(path: string);
     /// Adjustments page: import `.cube` tables as looks of the user's own,
     /// which its LUTs shelf lists.
@@ -359,6 +359,32 @@ export global Editor {
 
     // ── the timeline ──
     in-out property <[TimelineTabData]> timeline-tabs;
+    /// The Shorts queue, in order, and how many in it are not yet
+    /// exported (the Shorts tab's badge).
+    in-out property <[ShortRowData]> shorts-queue;
+    in-out property <int> shorts-left;
+    /// Open the review screen at a queued Short; empty starts at the first
+    /// one left to finish.
+    callback short-review(id: string);
+    /// Export every Short marked ready, one after another.
+    callback shorts-export-ready();
+
+    // ── the Shorts review ──
+    in-out property <ReviewData> review;
+    callback review-back();
+    /// -1 the Short before, +1 the one after.
+    callback review-step(by: int);
+    callback review-open-in-editor();
+    /// Ready, or back to to-do.
+    callback review-mark-ready();
+    callback review-delete();
+    callback review-template(index: int);
+    callback review-layout(index: int);
+    callback review-hook(text: string, style: int, seconds: float);
+    /// Seconds to move the start and the end by; a later start is +.
+    callback review-trim(head: float, tail: float);
+    /// Export the Short on the screen.
+    callback review-export();
     in-out property <int> timeline-current-tab;
     in-out property <[TrackData]> tracks;
     in-out property <[ClipData]> clips;
@@ -425,6 +451,11 @@ export global Editor {
     /// The selected clip's keys, as instants on the timeline: the ruler's
     /// diamonds. Empty unless exactly one clip is selected.
     in-out property <[float]> key-marks;
+    /// The In and Out marks on the timeline showing, in seconds; below
+    /// zero is unset. I and O set them at the playhead, Alt+X clears
+    /// both. A Short is made, or a range exported, from In to Out.
+    in-out property <float> mark-in: -1;
+    in-out property <float> mark-out: -1;
     in-out property <float> frame-rate;
     in-out property <float> scroll-left;
     in-out property <float> seconds-per-pixel;

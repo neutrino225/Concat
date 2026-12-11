@@ -212,6 +212,12 @@ impl Studio {
                 self.audition = None;
                 self.revision += 1;
                 self.flat = None;
+                // Saved while the Shorts review was up, it shows a Short
+                // with no tab: it opens on its first tab.
+                self.review = None;
+                if let Some(select) = super::review::showing_without_tab(self.doc()) {
+                    self.apply(select);
+                }
                 self.sync_audio();
                 self.request_media_art();
                 self.request_preview();
@@ -380,6 +386,9 @@ impl Studio {
             ));
         }
         self.pause();
+        // Out of the Shorts review first, so the save shows the timeline
+        // it came from, with its tab, rather than the Short it was on.
+        self.review_back();
         // Saved before the workers are cancelled: a close that cannot be
         // written is not a close, and the jobs it would have stopped are
         // not ours to throw away.
@@ -410,6 +419,7 @@ impl Studio {
     /// Lets the open project go, unsaved: what `close_project` does once
     /// the save has landed, and what quitting without saving does instead.
     pub(super) fn release_project(&mut self) {
+        self.review = None;
         self.host.cutouts.cancel();
         self.host.stabilizers.cancel();
         self.host.enhancers.cancel();

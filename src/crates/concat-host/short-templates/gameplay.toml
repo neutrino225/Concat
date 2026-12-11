@@ -1,0 +1,18 @@
+# Any gameplay: the whole picture across the width over a blur of itself,
+# a bold hook, and the shooter filter recipe on the colour.
+name = "Gameplay"
+order = 2
+
+[layout]
+kind = "fit"
+fill = "blur"
+amount = 0.6
+size = 1.0
+shift = 0.0
+
+[hook]
+style = "bold"
+seconds = 3.0
+
+[[look]]
+package = "concat.gameplay-clarity"

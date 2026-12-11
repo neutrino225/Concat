@@ -33,7 +33,8 @@ use concat_doc::commands::{
     ClipMove, Command, Edge as TrimEdge, Framing, ItemPatch, KeyProperty, LaneFlag,
 };
 use concat_doc::model::{
-    self, Content, Effect, Item, ItemId, LaneId, MediaId, Model as Doc, TextAlign, Title,
+    self, Content, Effect, Item, ItemId, LaneId, MediaId, Model as Doc, SequenceId, TextAlign,
+    Title,
 };
 use concat_doc::{AnyId, Document, Tick, TickDur, TickLen};
 use concat_effects::Catalogue;
@@ -66,6 +67,7 @@ mod backdrop;
 mod beats;
 mod consolidate;
 use consolidate::MergeJob;
+mod marks;
 mod masking;
 mod masks;
 use masking::{MaskFrame, MaskGrip};
@@ -86,7 +88,9 @@ mod paste_settings;
 mod placing;
 mod project_files;
 mod publish;
+mod review;
 mod shorts;
+pub use shorts::{FitKnobs, ShortsPanel};
 mod speech;
 #[cfg(test)]
 mod speed_curve_tests;
@@ -763,6 +767,8 @@ pub struct DropPlan {
 /// holding the pointer.
 pub struct Models {
     pub tabs: Rc<VecModel<TimelineTabData>>,
+    /// The Shorts queue's rows.
+    pub shorts: Rc<VecModel<ShortRowData>>,
     pub tracks: Rc<VecModel<TrackData>>,
     pub clips: Rc<VecModel<ClipData>>,
     pub stage: Rc<VecModel<StageItemData>>,
@@ -880,6 +886,7 @@ impl Models {
     pub fn new() -> Self {
         Self {
             tabs: Rc::new(VecModel::default()),
+            shorts: Rc::new(VecModel::default()),
             tracks: Rc::new(VecModel::default()),
             clips: Rc::new(VecModel::default()),
             stage: Rc::new(VecModel::default()),
@@ -1137,6 +1144,8 @@ pub struct Studio {
     pub unread_pending: Option<String>,
     /// What the confirmation sheet is asking about, while it is up.
     pub confirm: Option<Confirm>,
+    /// The Shorts review screen, while it is up.
+    pub review: Option<review::Review>,
     /// The clip whose incoming transition is selected, while no clip is:
     /// a transition is picked on its own, not as part of the clip it rides
     /// into. Read through [`Studio::selected_transition`], which holds it
@@ -1269,6 +1278,10 @@ pub struct Studio {
     /// and the tenth of a second, so a scrub decodes only when it moves.
     /// No picture is kept too, for a file that would not decode.
     shorts_still: std::cell::RefCell<Option<(String, i64, Option<slint::Image>)>>,
+    /// Each timeline's In and Out marks, in seconds, by the timeline's id;
+    /// below zero is unset. View state, not the document's: see
+    /// `studio::marks`.
+    marks: std::collections::HashMap<String, (f32, f32)>,
     /// Where each picture package's card is kept, by package id; see
     /// `concat_host::cards`. Planned whenever the catalogue loads.
     card_paths: HashMap<String, std::path::PathBuf>,
@@ -1323,6 +1336,10 @@ pub struct Studio {
     /// Every speaker the voice engine offers, in its own order.
     /// The looks the Text page offers; see `presets`.
     pub text_presets: Vec<TextPreset>,
+    /// The Short templates, built in and the user's, as last read.
+    pub short_templates: Vec<concat_host::shorts::templates::ShortTemplate>,
+    /// What the Shorts panel's own fields were last given from here.
+    pub shorts_panel: RefCell<ShortsPanel>,
     /// The fonts in the app's own folder - imported from the Text
     /// inspector, or brought by a preset - as (family, file), read once at
     /// start and added to as files come in. Offered to every title; a
@@ -2068,6 +2085,8 @@ fn command_kind(command: &Command) -> &'static str {
         Command::SetCover { cover: Some(_) } => "Set cover",
         Command::SetCover { cover: None } => "Cover from the edit",
         Command::AddTimeline => "New timeline",
+        Command::DuplicateTimeline { span: Some(_), .. } => "New Short",
+        Command::DuplicateTimeline { .. } => "Duplicate timeline",
         Command::RemoveTimeline { .. } => "Delete timeline",
         Command::SetTimelineVideo { .. } => "Project settings",
         Command::SetTimelineBackground { .. } => "Canvas background",
@@ -2076,6 +2095,11 @@ fn command_kind(command: &Command) -> &'static str {
         Command::RenameTimeline { .. } => "Rename timeline",
         Command::SelectTimeline { .. } => "Switch timeline",
         Command::MoveTimeline { .. } => "Reorder timelines",
+        Command::CloseTab { .. } => "Close tab",
+        Command::ShowTimeline { .. } => "Show timeline",
+        Command::QueueShort { .. } => "Queue Short",
+        Command::SetShortStatus { .. } => "Set Short status",
+        Command::SetShortParts { .. } => "Update Short",
         Command::AddFont { .. } => "Add font",
         Command::RemoveFont { .. } => "Remove font",
         Command::UpdateMediaPath { .. } => "Relink media",
@@ -2859,6 +2883,8 @@ pub enum Confirm {
     /// Applying a new address for the server, which restarts it and so
     /// stops the `jobs` scripts and apps have running.
     StopServerJobs { jobs: usize },
+    /// Deleting a Short from the review screen.
+    DeleteShort { sequence: SequenceId },
 }
 
 /// One clip on the clipboard: the clip as it was when copied, the place
@@ -2976,6 +3002,7 @@ impl Studio {
         let languages = i18n::languages(&host.dirs);
         let recents = projects::recents(&host.dirs.config);
         let text_presets = presets::all(&host.dirs);
+        let short_templates = concat_host::shorts::templates::all(&host.dirs.config);
         let saved_templates = templates::list(&host.dirs.config);
         let mut studio = Self {
             prefs,
@@ -3016,6 +3043,7 @@ impl Studio {
             relink: crate::panes::relink::RelinkPane::default(),
             unread_pending: None,
             confirm: None,
+            review: None,
             transition_selected: None,
             preview_full: false,
             full_screen_shown: false,
@@ -3059,6 +3087,7 @@ impl Studio {
             shelf_stamp: std::cell::RefCell::new(None),
             look_art: std::cell::RefCell::new(HashMap::new()),
             shorts_still: std::cell::RefCell::new(None),
+            marks: std::collections::HashMap::new(),
             card_paths: HashMap::new(),
             cards_drawn: 0,
             cards_busy: false,
@@ -3079,6 +3108,8 @@ impl Studio {
             voiceover: crate::panes::voiceover::VoiceoverPane::default(),
             account: crate::panes::account::AccountPane::default(),
             text_presets,
+            short_templates,
+            shorts_panel: RefCell::default(),
             installed_fonts: presets::installed_fonts(&host.dirs),
             system_fonts: Vec::new(),
             fonts_published: std::cell::Cell::new(None),

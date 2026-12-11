@@ -28,6 +28,7 @@
 
 mod edits;
 mod fixture;
+mod runs;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -37,9 +38,14 @@ use proptest::strategy::{Strategy, ValueTree};
 use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
 use serde_json::{Value, json};
 
-/// Damaged documents tried per seed, by value and by byte.
-const RUNS: u64 = 2500;
-const BYTE_RUNS: u64 = 500;
+/// Damaged documents tried per seed, by value and by byte: the full
+/// counts in CI, a tenth on a machine of one's own (see `runs`).
+fn runs() -> u64 {
+    u64::from(runs::cases(2500))
+}
+fn byte_runs() -> u64 {
+    u64::from(runs::cases(500))
+}
 
 /// A sequence of numbers that is the same on every machine (xorshift64*).
 struct Dice(u64);
@@ -320,7 +326,7 @@ fn damaged_files_never_crash_the_reader_and_save_to_a_fixed_point() {
     let (mut bytes_opened, mut bytes_tried) = (0_u64, 0_u64);
     for (number, (name, text)) in seeds().iter().enumerate() {
         let seed: Value = serde_json::from_str(text).expect("a seed is JSON");
-        for run in 0..RUNS {
+        for run in 0..runs() {
             let mut dice = Dice(0x9E37_79B9_7F4A_7C15 ^ ((number as u64) << 32) ^ (run + 1));
             let mut document = seed.clone();
             for _ in 0..=dice.roll(4) {
@@ -341,7 +347,7 @@ fn damaged_files_never_crash_the_reader_and_save_to_a_fixed_point() {
                 Err(_) => {}
             }
         }
-        for run in 0..BYTE_RUNS {
+        for run in 0..byte_runs() {
             let mut dice = Dice(0x5851_F42D_4C95_7F2D ^ ((number as u64) << 32) ^ (run + 1));
             let damaged = damage_bytes(text, &mut dice);
             bytes_tried += 1;

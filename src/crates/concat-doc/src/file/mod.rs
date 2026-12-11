@@ -139,7 +139,7 @@ use crate::document::{Document, Rejected, Revision};
 use crate::id::{AnyId, IdError, MAX_COUNTER, Mint, RawId, TypedId, Writer};
 use crate::model::{
     Content, Cover, Derived, Entry, Font, Held, HeldId, Item, ItemId, Lane, LaneId, Media, MediaId,
-    Model, Raw, Rule, Sequence, SequenceId, Violation,
+    Model, Queued, Raw, Rule, Sequence, SequenceId, Violation,
 };
 use crate::table::Table;
 
@@ -355,6 +355,16 @@ fn put_view<'d>(out: &mut Out<'d>, model: &'d Model, held: &Placed<'d>) {
             out.part(&mut obj, "tabs", |out| put_list(out, tabs, set_aside));
         }
     }
+    if let Some(raw) = held.whole("view/queue") {
+        out.key(&mut obj, "queue");
+        out.raw(raw);
+    } else {
+        let queue = &model.view.queue;
+        let set_aside = held.elements("view/queue");
+        if !queue.is_empty() || !set_aside.is_empty() || out.holds_under("queue") {
+            out.part(&mut obj, "queue", |out| put_list(out, queue, set_aside));
+        }
+    }
     out.close(obj);
 }
 
@@ -479,6 +489,8 @@ struct Reading<'n, 'a> {
     /// the model's.
     fonts: Vec<&'n Node<'a>>,
     tabs: Vec<&'n Node<'a>>,
+    /// The text of each Short in the queue, beside the model's.
+    queue: Vec<&'n Node<'a>>,
     showing: Option<&'n Node<'a>>,
     cover: Option<&'n Node<'a>>,
 }
@@ -503,6 +515,7 @@ impl<'n, 'a> Reading<'n, 'a> {
             rows: None,
             fonts: Vec::new(),
             tabs: Vec::new(),
+            queue: Vec::new(),
             showing: None,
             cover: None,
         }
@@ -678,12 +691,13 @@ impl<'n, 'a> Reading<'n, 'a> {
             return;
         };
         self.cx.here = "the view".into();
-        let (mut showing, mut tabs) = (None, None);
+        let (mut showing, mut tabs, mut queue) = (None, None, None);
         let from = self.cx.fields.len();
         let read = fields(node, &mut self.cx, |key, node, _| {
             match key {
                 "showing" => showing = Some(node),
                 "tabs" => tabs = Some(node),
+                "queue" => queue = Some(node),
                 _ => return Ok(false),
             }
             Ok(true)
@@ -706,9 +720,15 @@ impl<'n, 'a> Reading<'n, 'a> {
                 Err(bad) => self.hold_view_part("view/showing", node, "the sequence showing", bad),
             }
         }
-        let Some(node) = tabs else {
-            return;
-        };
+        if let Some(node) = tabs {
+            self.read_tabs(node);
+        }
+        if let Some(node) = queue {
+            self.read_queue(node);
+        }
+    }
+
+    fn read_tabs(&mut self, node: &'n Node<'a>) {
         let Some(items) = node.array() else {
             let bad = input::wrong::<()>("is not a list").unwrap_err();
             self.hold_view_part("view/tabs", node, "the tabs", bad);
@@ -721,6 +741,23 @@ impl<'n, 'a> Reading<'n, 'a> {
                     self.tabs.push(item);
                 }
                 Err(bad) => self.hold_view_part("view/tabs/-", item, "a tab", bad),
+            }
+        }
+    }
+
+    fn read_queue(&mut self, node: &'n Node<'a>) {
+        let Some(items) = node.array() else {
+            let bad = input::wrong::<()>("is not a list").unwrap_err();
+            self.hold_view_part("view/queue", node, "the Shorts queue", bad);
+            return;
+        };
+        for item in items {
+            match Queued::get(item, &mut self.cx) {
+                Ok(queued) => {
+                    self.model.view.queue.push(queued);
+                    self.queue.push(item);
+                }
+                Err(bad) => self.hold_view_part("view/queue/-", item, "a Short in the queue", bad),
             }
         }
     }
@@ -865,6 +902,7 @@ impl<'n, 'a> Reading<'n, 'a> {
         let mut cover = None;
         let mut showing = None;
         let mut tabs: BTreeMap<SequenceId, (bool, String)> = BTreeMap::new();
+        let mut queued: BTreeMap<SequenceId, (bool, String)> = BTreeMap::new();
         let mut show_first = false;
         for violation in broken {
             let why = rule_words(&violation.rule);
@@ -893,6 +931,18 @@ impl<'n, 'a> Reading<'n, 'a> {
                 Rule::TabTwice => {
                     if let Some(tab) = id.typed() {
                         tabs.entry(tab).or_insert((false, why));
+                    }
+                }
+                Rule::Dangling {
+                    what: "view.queue", ..
+                } => {
+                    if let Some(short) = id.typed() {
+                        queued.insert(short, (true, why));
+                    }
+                }
+                Rule::QueuedTwice => {
+                    if let Some(short) = id.typed() {
+                        queued.entry(short).or_insert((false, why));
                     }
                 }
                 Rule::NothingShowing => show_first = true,
@@ -985,6 +1035,24 @@ impl<'n, 'a> Reading<'n, 'a> {
                 let node = self.tabs.remove(at);
                 let bad = input::wrong::<()>(why.clone()).unwrap_err();
                 self.hold_view_part("view/tabs/-", node, "a tab", bad);
+                changed = true;
+            }
+        }
+        for (short, (gone, why)) in queued {
+            let mut seen = false;
+            let mut at = 0;
+            while at < self.model.view.queue.len() {
+                let this = self.model.view.queue[at].sequence == short;
+                let keep = !this || (!gone && !seen);
+                seen |= this;
+                if keep {
+                    at += 1;
+                    continue;
+                }
+                self.model.view.queue.remove(at);
+                let node = self.queue.remove(at);
+                let bad = input::wrong::<()>(why.clone()).unwrap_err();
+                self.hold_view_part("view/queue/-", node, "a Short in the queue", bad);
                 changed = true;
             }
         }
@@ -1288,6 +1356,7 @@ fn rule_words(rule: &Rule) -> String {
             index + 1
         ),
         Rule::TabTwice => "it is open in two tabs".into(),
+        Rule::QueuedTwice => "it is in the Shorts queue twice".to_owned(),
         Rule::NothingShowing => "no sequence is showing".into(),
         Rule::FontTwice { path } => format!("the font file {path} is added twice"),
     }

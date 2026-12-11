@@ -19,13 +19,23 @@ const FIRST_COLOUR: model::Color = model::Color::WHITE;
 /// How soft a blur starts: halfway.
 const FIRST_BLUR: f64 = 0.5;
 
-/// The kind as the panels number it: 0 black, 1 blur, 2 colour, 3 a still.
+/// The kind as the panels number it: 0 black, 1 blur, 2 colour, 3 a
+/// still, 4 an ambient glow.
 fn mode_of(background: &Background) -> i32 {
     match background {
         Background::None | Background::Unknown(_) => 0,
         Background::Blur { .. } => 1,
         Background::Color(_) => 2,
         Background::Image(_) => 3,
+        Background::Ambient { .. } => 4,
+    }
+}
+
+/// The softness a blur or an ambient glow has, which the other starts from.
+fn softness(background: &Background) -> Option<f64> {
+    match background {
+        Background::Blur { amount } | Background::Ambient { amount } => Some(*amount),
+        _ => None,
     }
 }
 
@@ -74,10 +84,7 @@ impl Studio {
                 .position(|(id, _)| *id == media)
                 .map_or(-1, |row| row as i32)
         };
-        let amount = match background {
-            Some(Background::Blur { amount }) => *amount,
-            _ => FIRST_BLUR,
-        };
+        let amount = background.and_then(softness).unwrap_or(FIRST_BLUR);
         BackdropData {
             mode: background.map_or(-1, mode_of),
             amount: amount as f32,
@@ -192,10 +199,10 @@ impl Studio {
         let background = match mode {
             -1 if clip => None,
             1 => Some(Background::Blur {
-                amount: match from {
-                    Background::Blur { amount } => amount,
-                    _ => FIRST_BLUR,
-                },
+                amount: softness(&from).unwrap_or(FIRST_BLUR),
+            }),
+            4 => Some(Background::Ambient {
+                amount: softness(&from).unwrap_or(FIRST_BLUR),
             }),
             2 => Some(Background::Color(match from {
                 Background::Color(colour) => colour,
@@ -220,10 +227,15 @@ impl Studio {
         }
     }
 
-    /// A blur's softness, as its knob turns.
+    /// A blur's or an ambient glow's softness, as its knob turns: the
+    /// kind stays what it is.
     pub fn backdrop_set_amount(&mut self, clip: bool, amount: f32) {
         let amount = f64::from(amount).clamp(0.0, 1.0);
-        self.backdrop_write(clip, Some(Background::Blur { amount }), Some("amount"));
+        let background = match self.backdrop_now(clip) {
+            Some(Background::Ambient { .. }) => Background::Ambient { amount },
+            _ => Background::Blur { amount },
+        };
+        self.backdrop_write(clip, Some(background), Some("amount"));
     }
 
     /// A colour background's colour, as the picker moves.

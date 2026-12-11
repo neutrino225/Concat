@@ -1,0 +1,23 @@
+format = 2
+
+[effect]
+id = "concat.hdr-pop"
+name = "HDR Pop"
+kind = "filter"
+category = "Gaming"
+order = 3
+intensity = "amount"
+description = "The HDR-toning look: shadows opened, bright skies held back, fine detail drawn out and colour lifted, so every part of the frame reads at once."
+
+[[param]]
+key = "amount"
+label = "Amount"
+min = 0
+max = 100
+default = 60
+step = 1
+unit = "%"
+
+[wgsl]
+entry = "effect.wgsl"
+space = "display"

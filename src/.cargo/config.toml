@@ -16,3 +16,11 @@
 # in Cargo.toml for what it is and why it is quick.
 [alias]
 dev = "run --bin concat --profile quick"
+# The everyday checks, without the window crate: its Slint build is most of
+# a test build's time. `cargo t` tests and `cargo lint` lints every other
+# crate; when the window's own code changed, add `cargo t-app` and
+# `cargo lint-app`, which lint it the one way CI does. CI runs everything.
+t = "test --workspace --exclude concat"
+t-app = "test -p concat --lib"
+lint = "clippy --workspace --exclude concat --all-targets -- -D warnings"
+lint-app = "clippy -p concat --lib --profile test -- -D warnings"

@@ -17,6 +17,7 @@
 
 mod edits;
 mod fixture;
+mod runs;
 
 use std::sync::Arc;
 
@@ -102,7 +103,7 @@ fn index_holds(doc: &Document<Model>) -> Result<(), TestCaseError> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(96))]
+    #![proptest_config(ProptestConfig::with_cases(runs::cases(96)))]
 
     #[test]
     fn checking_what_changed_finds_what_checking_everything_finds(

@@ -44,6 +44,7 @@ impl Studio {
             }
         };
         let editor = app.global::<Editor>();
+        editor.set_review(self.review_data());
         sync(
             &models.templates,
             self.saved_templates
@@ -248,6 +249,8 @@ impl Studio {
                 })
                 .collect(),
         );
+        sync(&models.shorts, super::review::queue_rows(doc));
+        editor.set_shorts_left(super::review::shorts_left(doc) as i32);
 
         let mut top = 0.0;
         sync(
@@ -489,6 +492,9 @@ impl Studio {
             .unwrap_or(0);
         editor.set_timeline_current_tab(active as i32);
         editor.set_playhead(self.playhead);
+        let (mark_in, mark_out) = self.marks_shown();
+        editor.set_mark_in(mark_in);
+        editor.set_mark_out(mark_out);
         sync(&models.key_marks, self.key_marks());
         editor.set_scroll_left(self.lanes.scroll_left);
         editor.set_seconds_per_pixel(self.lanes.seconds_per_pixel);

@@ -318,6 +318,7 @@ impl Ed<'_> {
         span: Option<(Tick, Tick)>,
         frame: Option<&Frame>,
         name: Option<&str>,
+        show: bool,
     ) -> Result<(), CommandError> {
         let Some(source) = self.d.sequences.get(sequence).cloned() else {
             return refuse("There is no such timeline.");
@@ -348,7 +349,7 @@ impl Ed<'_> {
             }
             let mut marker = marker.clone();
             marker.id = self.mint()?;
-            marker.at = marker.at - shift;
+            marker.at -= shift;
             markers.push(Entry::Known(marker));
         }
         copy.markers = markers;
@@ -435,12 +436,14 @@ impl Ed<'_> {
                 self.remove_clips(&outside, false)?;
             }
             for item in items_of(self.d, id) {
-                self.update(item, |item| item.start = item.start - shift)?;
+                self.update(item, |item| item.start -= shift)?;
             }
         }
 
-        self.d.view.showing = Some(id);
-        self.d.view.tabs.push(id);
+        if show {
+            self.d.view.showing = Some(id);
+            self.d.view.tabs.push(id);
+        }
         self.out.created = Some(id.any());
         Ok(())
     }
@@ -478,7 +481,10 @@ impl Ed<'_> {
                 continue;
             };
             let link = item.link.as_ref().map(|link| best(link.to, start, end));
-            let heard = item.heard.as_ref().map(|heard| best(heard.clip, start, end));
+            let heard = item
+                .heard
+                .as_ref()
+                .map(|heard| best(heard.clip, start, end));
             if link.is_none() && heard.is_none() {
                 continue;
             }
@@ -531,6 +537,15 @@ impl Ed<'_> {
             self.d.lanes.remove(lane)?;
         }
         self.d.sequences.remove(sequence)?;
+        self.drop_tab(sequence);
+        Ok(())
+    }
+
+    /// Takes `sequence`'s tab away. When it was showing, the tab now in
+    /// its place shows, else the one before, else the first; with no tab
+    /// left, the first other sequence, which then gets a tab when it is
+    /// still in the document.
+    pub(crate) fn drop_tab(&mut self, sequence: SequenceId) {
         let tabs = &mut self.d.view.tabs;
         let place = tabs.iter().position(|t| *t == sequence);
         tabs.retain(|t| *t != sequence);
@@ -543,10 +558,15 @@ impl Ed<'_> {
                 })
                 .or(tabs.first())
                 .copied()
-                .or_else(|| self.d.sequences.ids().next());
+                .or_else(|| self.d.sequences.ids().find(|id| *id != sequence));
             self.d.view.showing = next;
+            if let Some(next) = next
+                && self.d.view.tabs.is_empty()
+                && self.d.sequences.contains(sequence)
+            {
+                self.d.view.tabs.push(next);
+            }
         }
-        Ok(())
     }
 
     /// `selectTimeline`.
@@ -558,6 +578,15 @@ impl Ed<'_> {
         if !self.d.view.tabs.contains(&sequence) {
             self.d.view.tabs.push(sequence);
         }
+        Ok(())
+    }
+
+    /// Shows `sequence` with no tab of its own.
+    pub(crate) fn show_timeline(&mut self, sequence: SequenceId) -> Result<(), CommandError> {
+        if !self.d.sequences.contains(sequence) {
+            return refuse("There is no such timeline.");
+        }
+        self.d.view.showing = Some(sequence);
         Ok(())
     }
 

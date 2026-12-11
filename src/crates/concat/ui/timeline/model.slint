@@ -41,6 +41,41 @@ export struct TimelineTabData {
     name: string,
 }
 
+/// One Short in the Shorts queue: its timeline, how long it runs, where in
+/// the edit it was cut from, and where it stands (0 to do, 1 ready, 2
+/// exported).
+/// The Shorts review screen: whether it is up, the Short on it and where
+/// that stands in the queue, and its controls' values.
+export struct ReviewData {
+    open: bool,
+    id: string,
+    name: string,
+    /// "2 of 3".
+    position: string,
+    /// "Back to Timeline 1".
+    back: string,
+    length: string,
+    /// 0 to do, 1 ready, 2 exported.
+    status: int,
+    /// Among the Short templates; -1 when none.
+    template: int,
+    /// 0 off, 1 crop, 2 fit, 3 custom, -1 nothing to lay out.
+    layout: int,
+    hook-text: string,
+    hook-style: int,
+    hook-seconds: float,
+    has-prev: bool,
+    has-next: bool,
+}
+
+export struct ShortRowData {
+    id: string,
+    name: string,
+    length: string,
+    from: string,
+    status: int,
+}
+
 /// How tall a lane is drawn.
 ///
 /// `auto` is the default, and the only one that thinks: a lane is as tall as
@@ -204,6 +239,8 @@ export enum ClipField {
     /// which of the media's audio tracks the clip plays, as a row of
     /// Editor.audio-tracks
     audio-track,
+    /// whether the clip's file is a template's slot: on (1) or off (0)
+    template-slot,
     /// the current mask - the one picked in the Mask section's list, or
     /// the first: its shape as a place in the picker; whether it keeps the
     /// outside; and its numbers, each keyable - the centre as fractions of
@@ -400,6 +437,10 @@ export struct MaskRowData {
 
 export struct SelectedClipData {
     present: bool,
+    /// whether the clip shows a file, which a template can make a slot of,
+    /// and whether that file is one
+    can-slot: bool,
+    template-slot: bool,
     /// how many clips the panel writes to: one, or every selected title
     /// when several are selected together, shown by the first's values
     batch: int,

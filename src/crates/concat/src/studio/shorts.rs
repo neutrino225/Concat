@@ -7,7 +7,12 @@
 //! reads the selected clip into the `Shorts` global and turns the panel's
 //! presses and drags into those edits.
 
-use concat_host::shorts::{self, DEFAULT_BLUR, DEFAULT_GLIDE, Layout, Move, Read, Window};
+use concat_host::shorts::templates::{self, HookPart, ShortTemplate};
+use concat_host::shorts::{
+    self, DEFAULT_BLUR, DEFAULT_GLIDE, Fill, HookStyle, Layout, Move, Read, Window,
+};
+
+use concat_doc::model::Edge;
 
 use super::*;
 
@@ -48,6 +53,35 @@ impl Studio {
     /// one it shows, its window drawn over the source, and the source.
     pub fn publish_shorts(&self, app: &App) {
         let g = app.global::<Shorts>();
+        let names: Vec<slint::SharedString> = self
+            .short_templates
+            .iter()
+            .map(|template| template.name.as_str().into())
+            .collect();
+        g.set_templates(slint::ModelRc::new(slint::VecModel::from(names)));
+        g.set_template(self.short_template_index() as i32);
+        let on_short = self.showing_vertical();
+        g.set_on_short(on_short);
+        g.set_can_new(!on_short && self.shorts_span().is_some());
+        {
+            // The hook look follows the template picked, until it is set
+            // by hand; the words go once New Short has used them.
+            let mut panel = self.shorts_panel.borrow_mut();
+            let template = self.short_template();
+            let id = template.map(|template| template.id.clone());
+            if panel.hook_from != id {
+                if let Some(part) = template.and_then(|template| template.hook) {
+                    g.set_hook_style(hook_index(part.style));
+                    g.set_hook_seconds(part.seconds as f32);
+                }
+                panel.hook_from = id;
+            }
+            if std::mem::take(&mut panel.hook_used) {
+                g.set_hook_text(slint::SharedString::new());
+            }
+        }
+        g.set_from_marks(self.marked().is_some());
+        g.set_can_hook(doc_view::showing(self.doc()).is_some());
         let Some((item, clip)) = self.shorts_target() else {
             g.set_has(false);
             return;
@@ -81,14 +115,33 @@ impl Studio {
                     g.set_box_h(h as f32);
                 }
             }
-            Read::FitBlur {
-                blur,
-                zoom,
+            Read::Fit {
+                fill,
+                size,
                 shift_y,
+                edge,
             } => {
                 g.set_layout(2);
-                g.set_blur(blur as f32);
-                g.set_fit_zoom(zoom as f32);
+                g.set_edge_on(edge.is_some());
+                if let Some(edge) = edge {
+                    g.set_edge_colour(doc_view::to_slint(edge.color));
+                    g.set_edge_width(edge.width as f32);
+                }
+                match fill {
+                    Fill::Blur(amount) => {
+                        g.set_fill(0);
+                        g.set_amount(amount as f32);
+                    }
+                    Fill::Ambient(amount) => {
+                        g.set_fill(1);
+                        g.set_amount(amount as f32);
+                    }
+                    Fill::Colour(colour) => {
+                        g.set_fill(2);
+                        g.set_fill_colour(doc_view::to_slint(colour));
+                    }
+                }
+                g.set_size(size as f32);
                 g.set_shift(shift_y as f32);
             }
             Read::Custom => g.set_layout(3),
@@ -142,16 +195,16 @@ impl Studio {
         *self.shorts_still.get_mut() = None;
     }
 
-    /// A layout pressed: 0 Off, 1 Crop, 2 Fit + blur, on every selected
-    /// clip that can take it. Crop and Fit + blur keep the window or the
-    /// knobs the clip already has.
+    /// A layout pressed: 0 Off, 1 Crop, 2 Fit, on every selected clip
+    /// that can take it. Crop and Fit keep the window or the knobs the
+    /// clip already has.
     pub fn shorts_choose(&mut self, index: i32) {
         // Pressing the layout already shown changes nothing: applying it
         // again would clear the clip's pans.
         let shown = match self.shorts_read_now() {
             Some(Read::Off) => 0,
             Some(Read::Crop(_)) => 1,
-            Some(Read::FitBlur { .. }) => 2,
+            Some(Read::Fit { .. }) => 2,
             _ => -1,
         };
         if index == shown {
@@ -161,19 +214,22 @@ impl Studio {
             0 => Layout::Off,
             1 => Layout::Crop(self.shorts_window_now().unwrap_or_default()),
             2 => match self.shorts_read_now() {
-                Some(Read::FitBlur {
-                    blur,
-                    zoom,
+                Some(Read::Fit {
+                    fill,
+                    size,
                     shift_y,
-                }) => Layout::FitBlur {
-                    blur,
-                    zoom,
+                    edge,
+                }) => Layout::Fit {
+                    fill,
+                    size,
                     shift_y,
+                    edge,
                 },
-                _ => Layout::FitBlur {
-                    blur: DEFAULT_BLUR,
-                    zoom: 1.0,
+                _ => Layout::Fit {
+                    fill: Fill::Blur(DEFAULT_BLUR),
+                    size: 1.0,
                     shift_y: 0.0,
+                    edge: None,
                 },
             },
             _ => return,
@@ -283,14 +339,16 @@ impl Studio {
         }
         let layout = match self.shorts_read_now() {
             Some(Read::Crop(window)) => Layout::Crop(window),
-            Some(Read::FitBlur {
-                blur,
-                zoom,
+            Some(Read::Fit {
+                fill,
+                size,
                 shift_y,
-            }) => Layout::FitBlur {
-                blur,
-                zoom,
+                edge,
+            }) => Layout::Fit {
+                fill,
+                size,
                 shift_y,
+                edge,
             },
             Some(Read::Off) => Layout::Off,
             _ => return,
@@ -302,18 +360,255 @@ impl Studio {
         self.shorts_apply_layout(&items, &layout);
     }
 
-    /// Fit + blur's knobs on the selected clips. A drag is one undo step.
-    pub fn shorts_set_blur(&mut self, blur: f32, zoom: f32, shift: f32) {
-        let layout = Layout::FitBlur {
-            blur: f64::from(blur),
-            zoom: f64::from(zoom),
+    /// The stretch a new Short is made from: In to Out when both are set,
+    /// else from the first selected clip's start to the last one's end.
+    pub fn shorts_span(&self) -> Option<(f32, f32)> {
+        if let Some(marked) = self.marked() {
+            return Some(marked);
+        }
+        let spans: Vec<(Tick, Tick)> = self
+            .selection
+            .iter()
+            .filter_map(|id| self.clip(id))
+            .map(|clip| (clip.start, doc_view::end(clip)))
+            .collect();
+        let from = spans.iter().map(|(start, _)| *start).min()?;
+        let to = spans.iter().map(|(_, end)| *end).max()?;
+        (to > from).then(|| (from.display_seconds() as f32, to.display_seconds() as f32))
+    }
+
+    /// New Short: the stretch [`Studio::shorts_span`] gives, copied into a
+    /// 1080x1920 timeline of its own with the chosen template on (a crop
+    /// that fills the frame without one) and the hook - in `look`, the
+    /// panel's style and seconds, or else the template's - shown in its
+    /// tab and put in the Shorts queue, as one undo step. The edit is not
+    /// touched, so a Short can be exported, or several made, without it.
+    /// Not from a timeline that is already vertical: that would copy a
+    /// Short into another.
+    pub fn shorts_new(&mut self, hook: &str, look: Option<(i32, f32)>) {
+        let Some((made, name)) = self.shorts_make(hook, look, shorts::Placing::QueueAndShow) else {
+            return;
+        };
+        self.selection = made
+            .pictures
+            .first()
+            .map(ToString::to_string)
+            .into_iter()
+            .collect();
+        self.seek(0.0);
+        self.notify(&tf("shorts.made", &[&name]), false);
+    }
+
+    /// Add to Shorts queue: the Short New Short would make, put in the
+    /// queue without showing it, so editing the full video goes on where
+    /// it was - the same timeline, playhead and selection.
+    pub fn shorts_queue(&mut self, hook: &str, look: Option<(i32, f32)>) {
+        // The batch selects the hook it adds, on a timeline that is not
+        // showing, which would leave nothing selected here.
+        let selection = self.selection.clone();
+        if let Some((_, name)) = self.shorts_make(hook, look, shorts::Placing::Queue) {
+            self.selection = selection;
+            self.notify(&tf("shorts.queued", &[&name]), false);
+        }
+    }
+
+    /// Makes the Short of [`Studio::shorts_span`] as `placing` says, one
+    /// undo step; what was made and its name, or nothing when it was
+    /// refused, which has been said.
+    fn shorts_make(
+        &mut self,
+        hook: &str,
+        look: Option<(i32, f32)>,
+        placing: shorts::Placing,
+    ) -> Option<(shorts::Made, String)> {
+        if self.showing_vertical() {
+            self.notify(&t("shorts.newOnShort"), true);
+            return None;
+        }
+        let Some((from, to)) = self.shorts_span() else {
+            self.notify(&t("shorts.markFirst"), true);
+            return None;
+        };
+        let doc = self.doc();
+        let sequence = doc_view::showing(doc)?;
+        let (Some(start), Some(end)) = (
+            Tick::from_display_seconds(f64::from(from)),
+            Tick::from_display_seconds(f64::from(to)),
+        ) else {
+            return None;
+        };
+        let source = doc.sequences.get(sequence).map(|s| s.frame.clone())?;
+        let frame = shorts::short_frame(&source, None).ok()?;
+        let name = shorts::next_name(doc);
+        let template = self.short_template().cloned();
+        let styling = match &template {
+            Some(template) => shorts::Styling::Template(template),
+            None => shorts::Styling::Layout(Layout::Crop(Window::default())),
+        };
+        let ask = shorts::HookAsk {
+            text: hook,
+            style: look.map(|(style, _)| hook_style(style)),
+            seconds: look.map(|(_, seconds)| f64::from(seconds)),
+        };
+        let made = shorts::make(
+            &self.document,
+            sequence,
+            (start, end),
+            frame,
+            Some(&name),
+            styling,
+            Some(ask),
+            placing,
+        );
+        let made = match made {
+            Ok(made) => made,
+            Err(why) => {
+                self.notify(&why, true);
+                return None;
+            }
+        };
+        self.apply(made.command.clone())?;
+        if !hook.trim().is_empty() {
+            self.shorts_panel.get_mut().hook_used = true;
+        }
+        Some((made, name))
+    }
+
+    /// Whether the timeline showing is already vertical: a Short, or an
+    /// edit made upright.
+    pub(super) fn showing_vertical(&self) -> bool {
+        let doc = self.doc();
+        doc_view::showing(doc)
+            .and_then(|sequence| doc.sequences.get(sequence))
+            .is_some_and(|sequence| sequence.frame.height.get() > sequence.frame.width.get())
+    }
+
+    /// Where in the list the template New Short puts on stands: the one
+    /// the preferences name, else the first.
+    fn short_template_index(&self) -> usize {
+        self.prefs
+            .short_template
+            .as_deref()
+            .and_then(|id| self.short_templates.iter().position(|t| t.id == id))
+            .unwrap_or(0)
+    }
+
+    /// The template New Short puts on.
+    fn short_template(&self) -> Option<&ShortTemplate> {
+        self.short_templates.get(self.short_template_index())
+    }
+
+    /// A template picked for New Short, remembered for next time.
+    pub fn shorts_pick_template(&mut self, index: i32) {
+        let Some(template) = usize::try_from(index)
+            .ok()
+            .and_then(|index| self.short_templates.get(index))
+        else {
+            return;
+        };
+        self.prefs.short_template = Some(template.id.clone());
+        self.prefs.save(&self.host.dirs);
+    }
+
+    /// Save as template: the selected clip's layout and effects, with the
+    /// panel's hook look, under `name`; then it is the one New Short uses.
+    pub fn shorts_save_template(&mut self, name: &str, style: i32, seconds: f32) {
+        let Some((item, _)) = self.shorts_target() else {
+            self.notify(&t("shorts.templatePick"), true);
+            return;
+        };
+        let hook = HookPart {
+            style: hook_style(style),
+            seconds: f64::from(seconds),
+        };
+        let saved = templates::from_clip(self.doc(), item, name, Some(hook))
+            .and_then(|template| templates::save(&self.host.dirs.config, &template));
+        match saved {
+            Ok(saved) => {
+                self.short_templates = templates::all(&self.host.dirs.config);
+                self.prefs.short_template = Some(saved.id.clone());
+                self.prefs.save(&self.host.dirs);
+                self.notify(&tf("shorts.templateSaved", &[&saved.name]), false);
+            }
+            Err(why) => self.notify(&why, true),
+        }
+    }
+
+    /// A hook on the timeline showing: `text` from its start for
+    /// `seconds`, in the look `style` numbers (0 bold, 1 plate, 2 pop).
+    /// The title is selected, so its own panel restyles it.
+    pub fn shorts_add_hook(&mut self, text: &str, style: i32, seconds: f32) {
+        let Some(sequence) = doc_view::showing(self.doc()) else {
+            return;
+        };
+        let style = hook_style(style);
+        let command =
+            match shorts::hook(self.doc(), sequence, text, style, Some(f64::from(seconds))) {
+                Ok(command) => command,
+                Err(why) => {
+                    self.notify(&why, true);
+                    return;
+                }
+            };
+        if let Some(title) = self.apply(command) {
+            self.selection = vec![title.to_string()];
+        }
+    }
+
+    /// Fit's knobs on the selected clips: `fill` 0 blur, 1 ambient, 2 one
+    /// colour, and the line round the picture when `edge` is on. A drag
+    /// is one undo step.
+    pub fn shorts_set_fit(&mut self, fit: FitKnobs) {
+        let FitKnobs {
+            fill,
+            amount,
+            colour,
+            size,
+            shift,
+            edge,
+            edge_colour,
+            edge_width,
+        } = fit;
+        let amount = f64::from(amount);
+        let fill = match fill {
+            1 => Fill::Ambient(amount),
+            2 => Fill::Colour(doc_view::from_slint(colour)),
+            _ => Fill::Blur(amount),
+        };
+        let layout = Layout::Fit {
+            fill,
+            size: f64::from(size),
             shift_y: f64::from(shift),
+            edge: edge.then(|| Edge {
+                color: doc_view::from_slint(edge_colour),
+                width: f64::from(edge_width),
+            }),
         };
         let applied = shorts::layout(self.doc(), &self.shorts_selection(), &layout);
         if !applied.is_empty() {
-            self.apply_knob("shorts-blur".to_owned(), applied.command);
+            self.apply_knob("shorts-fit".to_owned(), applied.command);
         }
     }
+}
+
+/// The Fit knobs as the panel reports them, in one go.
+pub struct FitKnobs {
+    /// 0 blur, 1 ambient, 2 one colour.
+    pub fill: i32,
+    /// A blur's or glow's softness.
+    pub amount: f32,
+    /// A colour fill's colour.
+    pub colour: slint::Color,
+    /// The picture's size over its fitted size.
+    pub size: f32,
+    /// Its shift down.
+    pub shift: f32,
+    /// Whether a line runs round it.
+    pub edge: bool,
+    /// The line's colour.
+    pub edge_colour: slint::Color,
+    /// Its thickness, a share of the frame's height.
+    pub edge_width: f32,
 }
 
 /// The crop a clip has, as its four edges; none is nothing cut.
@@ -377,4 +672,33 @@ fn source_of_window(clip: &Item, window: Window) -> (f64, f64) {
         left + x * (1.0 - left - right),
         top + y * (1.0 - top - bottom),
     )
+}
+
+/// The Shorts panel's own fields, as last given from here: the template
+/// whose hook look they were set to, and whether New Short used the hook's
+/// words, which empties them for the next Short.
+#[derive(Default)]
+pub struct ShortsPanel {
+    hook_from: Option<String>,
+    hook_used: bool,
+}
+
+/// Where the panel numbers a hook look; see [`hook_style`].
+fn hook_index(style: HookStyle) -> i32 {
+    match style {
+        HookStyle::Bold => 0,
+        HookStyle::Plate => 1,
+        HookStyle::Pop => 2,
+        HookStyle::Classic => 3,
+    }
+}
+
+/// The hook look the panel numbers: 0 bold, 1 plate, 2 pop, 3 classic.
+pub(super) fn hook_style(style: i32) -> HookStyle {
+    match style {
+        1 => HookStyle::Plate,
+        2 => HookStyle::Pop,
+        3 => HookStyle::Classic,
+        _ => HookStyle::Bold,
+    }
 }

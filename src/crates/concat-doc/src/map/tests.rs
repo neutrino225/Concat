@@ -563,7 +563,7 @@ fn run<const B: usize>(start: Vec<(u32, u32)>, ops: Vec<Op>) -> Result<(), TestC
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(400))]
+    #![proptest_config(ProptestConfig::with_cases(crate::test_cases(400)))]
 
     #[test]
     fn the_map_is_a_plain_sorted_map_and_its_copies_never_change(
@@ -610,7 +610,7 @@ proptest! {
 proptest! {
     // Fewer and larger: wider nodes, where the cases above are many
     // levels of the smallest.
-    #![proptest_config(ProptestConfig::with_cases(64))]
+    #![proptest_config(ProptestConfig::with_cases(crate::test_cases(64)))]
 
     #[test]
     fn the_same_taking_a_packed_map_apart(

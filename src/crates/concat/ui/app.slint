@@ -83,6 +83,7 @@ import { FontSearch } from "inspector/font-picker.slint";
 import { CaptionCardFrame, CaptionList, CaptionRowData, CaptionStyleCard, CaptionStyles } from "dialogs/captions.slint";
 import { Meters } from "timeline/vu-meter.slint";
 import { MotionPose, MotionTile, MotionTiles } from "inspector/motion-picker.slint";
+import { ShortsReview } from "review/review.slint";
 import { Workspace } from "workspace/workspace.slint";
 import { Shorts } from "inspector/shorts-panel.slint";
 import {
@@ -101,6 +102,8 @@ import {
     StageItemData,
     TextAlignment,
     TimelineTabData,
+    ShortRowData,
+    ReviewData,
     TimelineTool,
     TrackData,
     TrackSize,
@@ -172,6 +175,8 @@ export {
     StageItemData,
     TextAlignment,
     TimelineTabData,
+    ShortRowData,
+    ReviewData,
     TimelineTool,
     TrackData,
     TrackSize,
@@ -383,6 +388,8 @@ export component App inherits Window {
     callback export-closed();
     callback export-name-edited(name: string);
     callback export-browse();
+    callback export-timeline-changed(index: int);
+    callback export-range-changed(index: int);
     callback export-rate-changed(index: int);
     callback export-codec-changed(index: int);
     callback export-ten-bit-changed(on: bool);
@@ -795,7 +802,13 @@ export component App inherits Window {
             // nothing is passed to it: it is a box with four seats in it, and
             // the views inside those seats reach the state directly. See
             // editor.slint.
-            if !root.on-start: Workspace {
+            if !root.on-start && !Editor.review.open: Workspace {
+                vertical-stretch: 1;
+            }
+
+            // The Shorts review takes the workspace's place while it is
+            // up: one Short at a time, the rest of the queue beside it.
+            if !root.on-start && Editor.review.open: ShortsReview {
                 vertical-stretch: 1;
             }
         }
@@ -952,6 +965,8 @@ export component App inherits Window {
         closed => { root.export-closed(); }
         name-edited(name) => { root.export-name-edited(name); }
         browse => { root.export-browse(); }
+        timeline-changed(index) => { root.export-timeline-changed(index); }
+        range-changed(index) => { root.export-range-changed(index); }
         rate-changed(index) => { root.export-rate-changed(index); }
         codec-changed(index) => { root.export-codec-changed(index); }
         ten-bit-changed(on) => { root.export-ten-bit-changed(on); }

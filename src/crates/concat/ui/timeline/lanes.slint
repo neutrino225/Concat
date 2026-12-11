@@ -1245,6 +1245,10 @@ export component Lanes inherits Rectangle {
     in property <float> playhead;
     /// The selected clip's keys as instants; see `Editor.key-marks`.
     in property <[float]> key-marks;
+    /// The In and Out marks, in seconds; below zero is unset. The ruler
+    /// tints what is between them and draws each one that is set.
+    in property <float> mark-in: -1;
+    in property <float> mark-out: -1;
     in property <float> frame-rate: 30;
     /// Seconds at the left edge of the lanes.
     in property <float> scroll-left;
@@ -1847,6 +1851,30 @@ export component Lanes inherits Rectangle {
                 width: parent.width;
                 height: 1px;
                 background: Theme.line;
+            }
+
+            // In to Out: the stretch a Short is made from, or a range
+            // exported. Under the scrub strip, so a press still scrubs.
+            if root.mark-in >= 0 && root.mark-out > root.mark-in: Rectangle {
+                x: Math.max(-1px, root.at(root.mark-in));
+                y: 0;
+                width: Math.max(0px, Math.min(parent.width + 1px, root.at(root.mark-out)) - self.x);
+                height: root.ruler-height;
+                background: Theme.accent.with-alpha(0.22);
+            }
+            if root.mark-in >= 0: Rectangle {
+                x: root.at(root.mark-in);
+                y: 0;
+                width: 2px;
+                height: root.ruler-height;
+                background: Theme.accent;
+            }
+            if root.mark-out >= 0: Rectangle {
+                x: root.at(root.mark-out) - 2px;
+                y: 0;
+                width: 2px;
+                height: root.ruler-height;
+                background: Theme.accent;
             }
 
             // The ruler is the scrub strip: pressed and dragged, the playhead

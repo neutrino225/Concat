@@ -1,0 +1,24 @@
+format = 2
+
+[effect]
+id = "concat.cinematic-game"
+name = "Cinematic Gameplay"
+kind = "filter"
+category = "Gaming"
+shelves = ["Cinematic"]
+order = 4
+intensity = "amount"
+description = "A film grade for gameplay: cool shadows and warm highlights kept subtle so the HUD stays readable, colour eased back a little, a soft film curve, lifted blacks and a light vignette."
+
+[[param]]
+key = "amount"
+label = "Amount"
+min = 0
+max = 100
+default = 70
+step = 1
+unit = "%"
+
+[wgsl]
+entry = "effect.wgsl"
+space = "display"

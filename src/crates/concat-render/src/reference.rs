@@ -593,6 +593,42 @@ mod tests {
         );
     }
 
+    /// The line round a picture is a ring: under a half-faded picture
+    /// none of it shows through, and round it the line is drawn, faded as
+    /// the picture is.
+    #[test]
+    fn an_edge_is_a_ring_that_does_not_show_through_a_faded_picture() {
+        use crate::Compositor;
+        use crate::plan::{FramePlan, PlannedLayer, detached_clip};
+        let mut wide = concat_core::Frame::black(16, 9);
+        wide.fill([200, 200, 200, 255]);
+        let mut picture = PlannedLayer::picture(detached_clip(), std::sync::Arc::new(wide));
+        picture.opacity = 0.5;
+        // 16x9 fitted to a 64x64 frame is 64x36, rows 14 to 50; a line
+        // four pixels thick runs from 10 to 14 and from 50 to 54.
+        let edge = picture.edge([255, 90, 31], 4.0, 64, 64).expect("an edge");
+        let frame = super::CpuCompositor.render(&FramePlan {
+            layers: vec![edge, picture],
+            ..FramePlan::empty(64, 64)
+        });
+        // Grey and no warmer: the picture at half over the black, mixed in
+        // linear light, with none of the orange under it.
+        let inside = frame.pixel(32, 32).expect("a pixel");
+        assert!(
+            inside[0] == inside[1] && inside[1] == inside[2] && inside[0] > 100,
+            "the picture alone, at half: {inside:?}"
+        );
+        let line = frame.pixel(32, 12).expect("a pixel");
+        assert!(
+            line[0] > 100 && line[0] > line[1] && line[1] > line[2],
+            "the line, at half: {line:?}"
+        );
+        assert_eq!(
+            frame.pixel(32, 4).map(|p| [p[0], p[1], p[2]]),
+            Some([0, 0, 0])
+        );
+    }
+
     #[test]
     fn lighten_and_darken_weigh_the_layer_in_by_its_alpha() {
         use super::{Blend, mix};

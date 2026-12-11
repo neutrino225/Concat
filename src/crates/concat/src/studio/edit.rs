@@ -114,6 +114,7 @@ impl Studio {
                     .map(|session| std::path::PathBuf::from(session.path()));
                 crate::panes::settings::restart(project);
             }
+            Some(Confirm::DeleteShort { sequence }) => self.review_delete_now(sequence),
             Some(Confirm::StopServerJobs { .. }) => {
                 self.handle(crate::panes::Msg::Settings(
                     crate::panes::settings::SettingsMsg::ServerApply { stop_jobs: true },
@@ -153,6 +154,21 @@ impl Studio {
                     ..Default::default()
                 }
             }
+            Confirm::DeleteShort { sequence } => crate::ui::ConfirmData {
+                open: true,
+                title: t("review.deleteTitle").into(),
+                message: tf(
+                    "review.deleteMessage",
+                    &[&self
+                        .doc()
+                        .sequences
+                        .get(*sequence)
+                        .map_or_else(String::new, |s| s.name.clone())],
+                )
+                .into(),
+                action: t("common.delete").into(),
+                ..Default::default()
+            },
             Confirm::ReplaceExport { path } => crate::ui::ConfirmData {
                 open: true,
                 title: t("export.replaceFileTitle").into(),
@@ -576,6 +592,7 @@ impl Studio {
         self.ensure_stabilizers();
         self.ensure_voices();
         self.ensure_regions();
+        self.review_follow();
     }
 
     pub fn undo(&mut self) {

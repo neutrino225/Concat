@@ -1073,6 +1073,46 @@ fn crop_and_flips_reach_the_picture() {
 /// same flattened clips, agrees with the file at every point checked. A
 /// fill then takes the bars away altogether.
 #[test]
+fn an_edge_lines_the_picture_in_the_export() {
+    let scratch = Scratch::new("edge");
+    let path = scratch.path().join("quadrants.mp4");
+    quadrants(&path);
+    let [red, _, blue, _] = QUADRANTS;
+    let black = [0, 0, 0];
+    let orange = [255, 90, 31];
+    let mut studio = Studio::new(scratch.path(), "Edge", video(90, 160, 30, 1));
+    let media = studio.import(&path);
+    let clip = studio.made(Command::AddClipAtFirstFree {
+        media,
+        start: at(0.0),
+    });
+    // The picture is 90x51 across the middle, 0.34 to 0.66 of the height;
+    // a line 0.04 of the height (6.4 px) runs above and below it.
+    studio.apply(Command::UpdateClip {
+        item: clip,
+        patch: ItemPatch {
+            edge: Some(Some(concat_doc::model::Edge {
+                color: Color::rgb(orange[0], orange[1], orange[2]),
+                width: 0.04,
+            })),
+            ..ItemPatch::default()
+        },
+    });
+    let lined = studio.export("an edge");
+    lined.expect_colours(
+        1.0,
+        &[
+            ((0.25, 0.42), red),
+            ((0.25, 0.58), blue),
+            ((0.5, 0.315), orange),
+            ((0.5, 0.685), orange),
+            ((0.5, 0.1), black),
+            ((0.5, 0.9), black),
+        ],
+    );
+}
+
+#[test]
 fn a_background_fills_the_bars_in_the_export_and_the_monitor() {
     let scratch = Scratch::new("background");
     let path = scratch.path().join("quadrants.mp4");
@@ -1178,6 +1218,35 @@ fn a_background_fills_the_bars_in_the_export_and_the_monitor() {
         ],
     );
     agree("a blurred background", &blurred, &monitor(&studio));
+
+    // Ambient is the same picture spread wider and toned: still the
+    // picture's own colours in each corner, but a stop darker, so the
+    // picture stands out from it.
+    set(&mut studio, Background::Ambient { amount: 0.3 });
+    let ambient = studio.export("an ambient background");
+    ambient.expect_colours(1.0, &picture);
+    for ((x, y), channel) in [((0.15, 0.1), 0), ((0.85, 0.1), 1), ((0.15, 0.9), 2)] {
+        let glow = ambient.colour_at_point(1.0, x, y);
+        let blur = blurred.colour_at_point(1.0, x, y);
+        // How bright it looks (Rec. 709 luma), not the channels' sum: the
+        // richer colour puts light back in the strongest channel.
+        let light = |[r, g, b]: [u8; 3]| {
+            0.2126 * f64::from(r) + 0.7152 * f64::from(g) + 0.0722 * f64::from(b)
+        };
+        assert!(
+            light(glow) < light(blur) * 0.8,
+            "at ({x}, {y}) the ambient {glow:?} is not darker than the blur {blur:?}"
+        );
+        assert_eq!(
+            glow.iter()
+                .enumerate()
+                .max_by_key(|(_, c)| **c)
+                .map(|(i, _)| i),
+            Some(channel),
+            "at ({x}, {y}) the ambient {glow:?} lost the picture's colour"
+        );
+    }
+    agree("an ambient background", &ambient, &monitor(&studio));
 
     // The clip's own black over the timeline's blur.
     studio.apply(Command::UpdateClip {

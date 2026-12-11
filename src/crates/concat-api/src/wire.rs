@@ -347,6 +347,19 @@ impl KeyProperty {
     }
 }
 
+/// Where a Short in the Shorts queue stands.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum QueueStatus {
+    /// Still to look at.
+    Todo,
+    /// Looked at and ready to export.
+    Ready,
+    /// Exported.
+    Exported,
+}
+
 /// Which end of a clip a trim drags.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -485,6 +498,17 @@ pub struct Transition {
     pub params: BTreeMap<String, f64>,
 }
 
+/// A line round a picture, drawn between its background and itself.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Edge {
+    /// Its colour, `#rrggbb`.
+    pub color: String,
+    /// How thick it is, as a share of the frame's height, 0 to 0.05.
+    pub width: f64,
+}
+
 /// What a crop cuts off each edge, as shares of the picture.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
@@ -513,6 +537,12 @@ pub enum Background {
     None,
     /// The clip's own frame, enlarged and blurred.
     Blur {
+        /// How soft, `0..=1`.
+        amount: f64,
+    },
+    /// The clip's own frame, enlarged, blurred further than `blur`,
+    /// darkened and its colours lifted: an ambient glow around the picture.
+    Ambient {
         /// How soft, `0..=1`.
         amount: f64,
     },
@@ -1044,11 +1074,11 @@ impl Default for TextStyle {
     }
 }
 
-fn hex(color: m::Color) -> String {
+pub(crate) fn hex(color: m::Color) -> String {
     concat_export::rgba::to_hex([color.r, color.g, color.b, color.a])
 }
 
-fn colour(text: &str) -> Result<m::Color, String> {
+pub(crate) fn colour(text: &str) -> Result<m::Color, String> {
     let [r, g, b, a] =
         concat_export::rgba::parse_hex(text).ok_or_else(|| format!("{text:?} is no colour"))?;
     Ok(m::Color { r, g, b, a })
@@ -1787,6 +1817,13 @@ pub struct ClipPatch {
         skip_serializing_if = "Option::is_none"
     )]
     pub background: Option<Option<Background>>,
+    /// The line round its picture; `null` takes it off.
+    #[serde(
+        default,
+        deserialize_with = "double",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub edge: Option<Option<Edge>>,
     /// The blend mode's name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blend: Option<String>,
@@ -2187,6 +2224,11 @@ pub enum Command {
         timeline_id: String,
         index: usize,
     },
+    /// A queued Short's status; not an undo step.
+    SetShortStatus {
+        timeline_id: String,
+        status: QueueStatus,
+    },
     SetCover {
         #[serde(default)]
         cover: Option<Cover>,
@@ -2436,6 +2478,9 @@ fn background(model: &Model, background: &Background) -> Result<m::Background, S
         Background::Blur { amount } => m::Background::Blur {
             amount: finite(*amount, "amount")?,
         },
+        Background::Ambient { amount } => m::Background::Ambient {
+            amount: finite(*amount, "amount")?,
+        },
         Background::Color { color } => m::Background::Color(colour(color)?),
         Background::Image { media_id } => m::Background::Image(id(media_id)?),
     })
@@ -2549,6 +2594,20 @@ fn patch(item: &m::Item, model: &Model, patch: &ClipPatch) -> Result<doc::ItemPa
             .background
             .as_ref()
             .map(|b| b.as_ref().map(|b| background(model, b)).transpose())
+            .transpose()?,
+        edge: patch
+            .edge
+            .as_ref()
+            .map(|edge| {
+                edge.as_ref()
+                    .map(|edge| {
+                        Ok::<_, String>(m::Edge {
+                            color: colour(&edge.color)?,
+                            width: finite(edge.width, "edge.width")?,
+                        })
+                    })
+                    .transpose()
+            })
             .transpose()?,
         blend: patch.blend.as_deref().map(|name| match name {
             "multiply" => m::Blend::Multiply,
@@ -3143,6 +3202,17 @@ pub fn to_doc(model: &Model, command: &Command) -> Result<doc::Command, String> 
         W::MoveTimeline { timeline_id, index } => D::MoveTimeline {
             sequence: id(timeline_id)?,
             index: *index,
+        },
+        W::SetShortStatus {
+            timeline_id,
+            status,
+        } => D::SetShortStatus {
+            sequence: id(timeline_id)?,
+            status: match status {
+                QueueStatus::Todo => m::QueueStatus::ToDo,
+                QueueStatus::Ready => m::QueueStatus::Ready,
+                QueueStatus::Exported => m::QueueStatus::Exported,
+            },
         },
         W::SetCover { cover } => D::SetCover {
             cover: match cover {

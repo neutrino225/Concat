@@ -2497,6 +2497,7 @@ fn a_whole_copy_has_the_same_clips_and_shows() {
             span: None,
             frame: None,
             name: None,
+            show: true,
         },
     ));
     assert_eq!(showing(&h), copy);
@@ -2545,6 +2546,7 @@ fn a_span_keeps_what_is_inside_moved_to_zero() {
             span: Some((secs(1.0), secs(3.0))),
             frame: Some(frame.clone()),
             name: Some("  Short 1 ".into()),
+            show: true,
         },
     ));
     let s = m(&h).sequences.get(copy).unwrap();
@@ -2553,14 +2555,20 @@ fn a_span_keeps_what_is_inside_moved_to_zero() {
     let new = items_on(&h, copy);
     assert_eq!(new.len(), 2, "the clip after the span is let go");
     let (_, head) = &new[0];
-    assert_eq!((head.start, head.len, head.offset), (Tick::ZERO, len(1.0), secs(1.0)));
+    assert_eq!(
+        (head.start, head.len, head.offset),
+        (Tick::ZERO, len(1.0), secs(1.0))
+    );
     assert_eq!(
         head.picture.scale.keys[0].at,
         secs(1.5),
         "a key stays at its moment of the picture"
     );
     let (_, tail) = &new[1];
-    assert_eq!((tail.start, tail.len, tail.offset), (secs(1.0), len(1.0), Tick::ZERO));
+    assert_eq!(
+        (tail.start, tail.len, tail.offset),
+        (secs(1.0), len(1.0), Tick::ZERO)
+    );
     // The source is as it was.
     assert_eq!(items_on(&h, first).len(), 3);
     assert_eq!(item(&h, one).len, len(2.0));
@@ -2580,6 +2588,7 @@ fn a_copy_keeps_its_links_among_the_copies() {
             span: Some((secs(0.5), secs(1.5))),
             frame: None,
             name: None,
+            show: true,
         },
     ));
     let new = items_on(&h, copy);
@@ -2604,6 +2613,7 @@ fn duplicating_refuses_an_empty_span() {
             span: Some((secs(2.0), secs(2.0))),
             frame: None,
             name: None,
+            show: true,
         },
     );
     assert!(matches!(refused, Err(CommandError::Refused(_))));

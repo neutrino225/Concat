@@ -1,0 +1,50 @@
+format = 2
+
+[effect]
+id = "concat.gameplay-clarity"
+name = "Gameplay Clarity"
+kind = "filter"
+category = "Gaming"
+order = 2
+intensity = "vibrance"
+description = "The filter recipe shooters are played with, for the recording: vibrance near 60%, dark interiors lifted so you can read them, midtone clarity and a light sharpen. Tuned for Warzone and other shooters."
+
+[[param]]
+key = "vibrance"
+label = "Vibrance"
+min = 0
+max = 100
+default = 60
+step = 1
+unit = "%"
+
+[[param]]
+key = "shadows"
+label = "Shadows"
+min = 0
+max = 100
+default = 40
+step = 1
+unit = "%"
+
+[[param]]
+key = "clarity"
+label = "Clarity"
+min = 0
+max = 100
+default = 30
+step = 1
+unit = "%"
+
+[[param]]
+key = "sharpen"
+label = "Sharpen"
+min = 0
+max = 100
+default = 20
+step = 1
+unit = "%"
+
+[wgsl]
+entry = "effect.wgsl"
+space = "display"

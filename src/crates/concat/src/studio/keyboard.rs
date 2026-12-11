@@ -39,6 +39,10 @@ impl Studio {
             "delete-left" => self.delete_to_playhead(PlayheadSide::Left),
             "delete-right" => self.delete_to_playhead(PlayheadSide::Right),
             "select-all" => self.select_all(),
+            "mark-in" => self.mark(true),
+            "mark-out" => self.mark(false),
+            "clear-marks" => self.clear_marks(),
+            "add-to-queue" => self.shorts_queue("", None),
             // The phone's way out of the clip tools: nothing selected, the
             // way a press on an empty lane leaves it.
             "deselect" => {

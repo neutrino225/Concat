@@ -677,6 +677,21 @@ mod tests {
         use super::super::*;
         use proptest::prelude::*;
 
+        /// `full` in CI or with `CONCAT_FULL_TESTS` set, a tenth of it
+        /// otherwise; `PROPTEST_CASES`, when set, everywhere.
+        fn cases(full: u32) -> u32 {
+            if let Some(count) = std::env::var("PROPTEST_CASES")
+                .ok()
+                .and_then(|n| n.parse().ok())
+            {
+                return count;
+            }
+            if std::env::var_os("CI").is_some() || std::env::var_os("CONCAT_FULL_TESTS").is_some() {
+                return full;
+            }
+            (full / 10).clamp(full.min(16), full)
+        }
+
         fn extreme() -> impl Strategy<Value = Value> {
             prop_oneof![
                 Just(Value::Int(i64::MIN)),
@@ -741,7 +756,7 @@ mod tests {
         }
 
         proptest! {
-            #![proptest_config(ProptestConfig::with_cases(4000))]
+            #![proptest_config(ProptestConfig::with_cases(cases(4000)))]
 
             #[test]
             fn any_text(source in "[0-9a-z_.()+*/<>=!, -]{0,80}") {

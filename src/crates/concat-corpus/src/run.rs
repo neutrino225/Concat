@@ -66,7 +66,7 @@ const BLEND_TOLERANCE: f64 = 0.02;
 
 /// The commands that change what is looked at and not the edit: saved,
 /// and never a step to undo.
-const VIEW_STATE: [&str; 2] = ["selectTimeline", "moveTimeline"];
+const VIEW_STATE: [&str; 3] = ["selectTimeline", "moveTimeline", "setShortStatus"];
 
 /// How many eight-bit levels a lossy codec may move a flat block by: the
 /// bound on a dimmed picture read out of the export's file, where it is

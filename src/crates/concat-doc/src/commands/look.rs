@@ -16,15 +16,22 @@ use super::{
     keep_ids,
 };
 
-/// A background as a sequence or an item holds it: a blur held to 0 to 1.
+/// A background as a sequence or an item holds it: a blur or an ambient
+/// glow held to 0 to 1.
 pub(crate) fn tidy_background(background: &Background) -> Background {
+    let unit = |amount: &f64| {
+        if amount.is_finite() {
+            amount.clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    };
     match background {
         Background::Blur { amount } => Background::Blur {
-            amount: if amount.is_finite() {
-                amount.clamp(0.0, 1.0)
-            } else {
-                0.0
-            },
+            amount: unit(amount),
+        },
+        Background::Ambient { amount } => Background::Ambient {
+            amount: unit(amount),
         },
         other => other.clone(),
     }
@@ -265,6 +272,19 @@ impl Ed<'_> {
             }
             if let Some(background) = p.background {
                 item.picture.background = background.as_ref().map(tidy_background);
+            }
+            if let Some(edge) = p.edge {
+                item.picture.edge = edge.map(|edge| crate::model::Edge {
+                    color: crate::model::Color {
+                        a: 255,
+                        ..edge.color
+                    },
+                    width: if edge.width.is_finite() {
+                        edge.width.clamp(0.0, crate::model::EDGE_MOST)
+                    } else {
+                        0.0
+                    },
+                });
             }
             if let Some(blend) = p.blend {
                 item.picture.blend = blend;

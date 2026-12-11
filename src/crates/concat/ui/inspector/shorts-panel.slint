@@ -9,9 +9,11 @@
 
 import { I18n } from "../i18n.slint";
 import { Theme } from "../theme/theme.slint";
-import { Button } from "../primitives/modal.slint";
+import { Button, Field } from "../primitives/modal.slint";
 import { SegmentedControl } from "../primitives/segmented-control.slint";
-import { Note, Param, ParamFormat } from "controls.slint";
+import { ColourField, Note, Param, ParamFormat, SwitchRow } from "controls.slint";
+import { Row } from "../primitives/panel.slint";
+import { Select } from "../primitives/select.slint";
 
 /// What the Shorts section shows, and what it asks for.
 export global Shorts {
@@ -21,7 +23,7 @@ export global Shorts {
     callback opened();
     /// Whether the selection is a picture that can take a layout.
     in property <bool> has;
-    /// The layout it shows: 0 Off, 1 Crop, 2 Fit + blur, 3 placed by hand.
+    /// The layout it shows: 0 Off, 1 Crop, 2 Fit, 3 placed by hand.
     in property <int> layout;
     /// The source at the playhead, whole, uncropped.
     in property <image> source;
@@ -38,12 +40,21 @@ export global Shorts {
     in property <float> max-zoom: 2;
     /// Whether the clip pans: its window has keys.
     in property <bool> panning;
-    /// Fit + blur's knobs.
-    in-out property <float> blur: 0.6;
-    in-out property <float> fit-zoom: 1;
+    /// Fit's knobs: what fills around the picture (0 blur, 1 ambient,
+    /// 2 one colour), how soft a blur or glow is, the colour, the
+    /// picture's size over its fitted size, and its shift down.
+    in-out property <int> fill;
+    in-out property <float> amount: 0.6;
+    in-out property <color> fill-colour: black;
+    in-out property <float> size: 1;
     in-out property <float> shift;
+    /// The line round the picture: whether there is one, its colour and
+    /// its thickness as a share of the frame's height.
+    in-out property <bool> edge-on;
+    in-out property <color> edge-colour: #ff5a1f;
+    in-out property <float> edge-width: 0.003;
 
-    /// A layout picked: 0 Off, 1 Crop, 2 Fit + blur.
+    /// A layout picked: 0 Off, 1 Crop, 2 Fit.
     callback choose(int);
     /// The box moved or zoomed: its centre as shares of the whole
     /// picture, and its zoom. Live while dragging.
@@ -54,8 +65,52 @@ export global Shorts {
     callback add-pan();
     /// The clip's layout on every clip on its lane.
     callback apply-to-lane();
-    /// Fit + blur's blur, zoom and shift.
-    callback set-blur(float, float, float);
+    /// Fit's fill, amount, colour, size and shift, and the edge: on, its
+    /// colour and its width.
+    callback set-fit(int, float, color, float, float, bool, color, float);
+    /// Fit's knobs as they stand, with one changed by the caller first.
+    public function fit-now() {
+        root.set-fit(root.fill, root.amount, root.fill-colour, root.size, root.shift,
+            root.edge-on, root.edge-colour, root.edge-width);
+    }
+
+    /// The hook being written, its look (0 bold, 1 plate, 2 pop) and how
+    /// long it stays up, in seconds. Kept while the panel is up, so a
+    /// second hook starts from the first's.
+    in-out property <string> hook-text;
+    in-out property <int> hook-style;
+    in-out property <float> hook-seconds: 3;
+    /// Whether a timeline is open to put a hook on.
+    in property <bool> can-hook;
+    /// A hook on the timeline showing, from its start: the words, the
+    /// look and the seconds.
+    callback add-hook(string, int, float);
+
+    /// Whether a Short can be made: In and Out are set, or clips are
+    /// selected. And whether it would be made from In to Out.
+    in property <bool> can-new;
+    in property <bool> from-marks;
+    /// Whether the timeline showing is already vertical - a Short, most
+    /// likely - which New Short does not copy again.
+    in property <bool> on-short;
+    /// The Short templates by name, and the one New Short puts on.
+    in property <[string]> templates;
+    in-out property <int> template;
+    /// A template picked from the list.
+    callback pick-template(int);
+    /// Save as template: the selected clip's layout and effects, with a
+    /// hook's look (as `hook-style`) and seconds, under a name.
+    callback save-template(string, int, float);
+    /// The name being typed for a template to save.
+    in-out property <string> template-name;
+    /// New Short: the stretch copied into a vertical timeline of its own,
+    /// which exports alone, with the template on and the hook's words, if
+    /// any, in the look and for the seconds the panel shows (which picking
+    /// a template sets to its own). One undo step.
+    callback new-short(string, int, float);
+    /// Add to Shorts queue: the same Short, put in the queue without
+    /// showing it, so the edit stays where it was.
+    callback queue-short(string, int, float);
 }
 
 /// The source with the crop window over it, the window dragged to move
@@ -188,7 +243,7 @@ export component ShortsPanel inherits VerticalLayout {
         init => { pick.current = self.shown; }
 
         pick := SegmentedControl {
-            options: [I18n.t("common.off"), I18n.t("shorts.crop"), I18n.t("shorts.fitBlur")];
+            options: [I18n.t("shorts.off"), I18n.t("shorts.crop"), I18n.t("shorts.fit")];
             changed(index) => { Shorts.choose(index); }
         }
     }
@@ -229,26 +284,54 @@ export component ShortsPanel inherits VerticalLayout {
         text: Shorts.panning ? I18n.t("shorts.panningNote") : I18n.t("shorts.panNote");
     }
 
-    if Shorts.has && Shorts.layout == 2: Param {
-        label: I18n.t("shorts.blur");
-        value <=> Shorts.blur;
+    if Shorts.has && Shorts.layout == 2: Row {
+        label: I18n.t("shorts.fill");
+        Select {
+            options: [
+                I18n.t("clipInspector.backgroundBlur"),
+                I18n.t("clipInspector.backgroundAmbient"),
+                I18n.t("common.color"),
+            ];
+            // Set again whenever the fill changes, as the layout is: a
+            // press assigns `current` inside the control.
+            property <int> shown: Shorts.fill;
+            current: self.shown;
+            changed shown => { self.current = self.shown; }
+            changed(index) => {
+                Shorts.fill = index; Shorts.fit-now();
+            }
+        }
+    }
+
+    if Shorts.has && Shorts.layout == 2 && Shorts.fill != 2: Param {
+        label: I18n.t("clipInspector.softness");
+        value <=> Shorts.amount;
         minimum: 0;
         maximum: 1;
         step: 0.01;
         default-value: 0.6;
         fmt: ParamFormat.fraction;
-        changed(v) => { Shorts.set-blur(v, Shorts.fit-zoom, Shorts.shift); }
+        changed(v) => { Shorts.amount = v; Shorts.fit-now(); }
     }
 
+    if Shorts.has && Shorts.layout == 2 && Shorts.fill == 2: ColourField {
+        label: I18n.t("common.color");
+        value: Shorts.fill-colour;
+        alpha: false;
+        changed(colour) => { Shorts.fill-colour = colour; Shorts.fit-now(); }
+    }
+
+    // Below 1 the picture leaves room all round, down to half the frame's
+    // width; above, it trims the picture's sides.
     if Shorts.has && Shorts.layout == 2: Param {
-        label: I18n.t("shorts.zoom");
-        value <=> Shorts.fit-zoom;
-        minimum: 1;
+        label: I18n.t("shorts.size");
+        value <=> Shorts.size;
+        minimum: 0.5;
         maximum: 3;
         step: 0.01;
         default-value: 1;
         fmt: ParamFormat.rate;
-        changed(v) => { Shorts.set-blur(Shorts.blur, v, Shorts.shift); }
+        changed(v) => { Shorts.size = v; Shorts.fit-now(); }
     }
 
     if Shorts.has && Shorts.layout == 2: Param {
@@ -259,11 +342,129 @@ export component ShortsPanel inherits VerticalLayout {
         step: 0.01;
         default-value: 0;
         fmt: ParamFormat.centred;
-        changed(v) => { Shorts.set-blur(Shorts.blur, Shorts.fit-zoom, v); }
+        changed(v) => { Shorts.shift = v; Shorts.fit-now(); }
+    }
+
+    if Shorts.has && Shorts.layout == 2: SwitchRow {
+        label: I18n.t("shorts.edge");
+        checked: Shorts.edge-on;
+        toggled(on) => { Shorts.edge-on = on; Shorts.fit-now(); }
+    }
+
+    if Shorts.has && Shorts.layout == 2 && Shorts.edge-on: ColourField {
+        label: I18n.t("shorts.edgeColour");
+        value: Shorts.edge-colour;
+        alpha: false;
+        changed(colour) => { Shorts.edge-colour = colour; Shorts.fit-now(); }
+    }
+
+    if Shorts.has && Shorts.layout == 2 && Shorts.edge-on: Param {
+        label: I18n.t("shorts.edgeWidth");
+        value <=> Shorts.edge-width;
+        minimum: 0.001;
+        maximum: 0.02;
+        step: 0.0005;
+        default-value: 0.003;
+        fmt: ParamFormat.height;
+        changed(v) => { Shorts.edge-width = v; Shorts.fit-now(); }
     }
 
     if Shorts.has && Shorts.layout <= 2 && Shorts.layout >= 1: Button {
         label: I18n.t("shorts.applyToLane");
         clicked => { Shorts.apply-to-lane(); }
+    }
+
+    // A hook: a big title over the first seconds, in the room above the
+    // picture when Fit leaves some, else high in the frame. Added, it is
+    // selected, so the title panel restyles it.
+    Rectangle { height: 1px; background: Theme.line; }
+    Text {
+        text: I18n.t("shorts.hook");
+        color: Theme.fg;
+        font-weight: 600;
+    }
+    Field {
+        value: Shorts.hook-text;
+        placeholder: I18n.t("shorts.hookPlaceholder");
+        edited(text) => { Shorts.hook-text = text; }
+    }
+    VerticalLayout {
+        property <int> shown: Shorts.hook-style;
+        changed shown => { styles.current = self.shown; }
+        init => { styles.current = self.shown; }
+
+        styles := SegmentedControl {
+            options: [
+                I18n.t("shorts.hookBold"),
+                I18n.t("shorts.hookPlate"),
+                I18n.t("shorts.hookPop"),
+                I18n.t("shorts.hookClassic"),
+            ];
+            changed(index) => { Shorts.hook-style = index; }
+        }
+    }
+    Param {
+        label: I18n.t("shorts.hookSeconds");
+        value <=> Shorts.hook-seconds;
+        minimum: 1;
+        maximum: 10;
+        step: 0.5;
+        default-value: 3;
+        fmt: ParamFormat.seconds;
+    }
+    Button {
+        label: I18n.t("shorts.addHook");
+        enabled: Shorts.can-hook && Shorts.hook-text != "";
+        clicked => { Shorts.add-hook(Shorts.hook-text, Shorts.hook-style, Shorts.hook-seconds); }
+    }
+
+    // A Short of its own: the stretch as a 9:16 timeline, which Export
+    // renders alone. The edit is left as it is.
+    Rectangle { height: 1px; background: Theme.line; }
+    Row {
+        label: I18n.t("shorts.template");
+        Select {
+            options: Shorts.templates;
+            property <int> shown: Shorts.template;
+            current: self.shown;
+            changed shown => { self.current = self.shown; }
+            changed(index) => {
+                Shorts.template = index;
+                Shorts.pick-template(index);
+            }
+        }
+    }
+    Button {
+        label: Shorts.from-marks ? I18n.t("shorts.newFromMarks") : I18n.t("shorts.newFromSelection");
+        primary: !Shorts.has;
+        enabled: Shorts.can-new;
+        clicked => { Shorts.new-short(Shorts.hook-text, Shorts.hook-style, Shorts.hook-seconds); }
+    }
+    Button {
+        label: I18n.t("shorts.addToQueue");
+        enabled: Shorts.can-new;
+        clicked => { Shorts.queue-short(Shorts.hook-text, Shorts.hook-style, Shorts.hook-seconds); }
+    }
+    Note {
+        text: Shorts.on-short ? I18n.t("shorts.newOnShort") : I18n.t("shorts.newNote");
+    }
+
+    // Save as template: how the selected clip is laid out now, its
+    // effects and the hook look above, under a name of its own.
+    if Shorts.has: HorizontalLayout {
+        spacing: 8px;
+        Field {
+            horizontal-stretch: 1;
+            value: Shorts.template-name;
+            placeholder: I18n.t("shorts.templateName");
+            edited(text) => { Shorts.template-name = text; }
+        }
+        Button {
+            label: I18n.t("shorts.saveTemplate");
+            enabled: Shorts.template-name != "";
+            clicked => {
+                Shorts.save-template(Shorts.template-name, Shorts.hook-style, Shorts.hook-seconds);
+            }
+        }
     }
 }

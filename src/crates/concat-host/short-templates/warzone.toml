@@ -1,0 +1,28 @@
+# The look of a first-person Warzone Short: the gameplay zoomed to fill the
+# width in a band across the middle, a dark glow of itself above and below,
+# a thin orange line along the band, a lowercase hook kept as typed, and
+# colour lifted the way a GPU's dynamic vibrance does it.
+name = "Warzone"
+order = 1
+
+[layout]
+kind = "fit"
+fill = "ambient"
+amount = 0.15
+size = 1.8
+shift = 0.0
+
+[layout.edge]
+colour = "#ff5a1f"
+width = 0.003
+
+[hook]
+style = "classic"
+seconds = 3.0
+
+[[look]]
+package = "concat.dynamic-vibrance"
+
+[look.params]
+boost = 50.0
+saturation = 25.0
